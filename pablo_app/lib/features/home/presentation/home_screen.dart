@@ -1,0 +1,496 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/services/health_service.dart';
+import '../../../core/services/app_usage_service.dart';
+import '../../../core/network/api_client.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../../store/providers/store_provider.dart';
+import '../../quests/providers/quests_provider.dart';
+import '../../store/presentation/store_screen.dart';
+
+class HomeScreen extends ConsumerStatefulWidget {
+  const HomeScreen({Key? key}) : super(key: key);
+
+  @override
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends ConsumerState<HomeScreen> {
+  int _todaySteps = 0;
+  num _todayFocus = 0;
+  num _todaySleep = 0;
+  num _todayScreenTime = 0;
+
+  int _virtualDaysOffset = 0;
+  DateTime get _currentVirtualDate => DateTime.now().add(Duration(days: _virtualDaysOffset));
+  
+  // 4 Farklı Karakter Seviyesi
+  int _legsLevel = 1;
+  int _energyLevel = 1;
+  int _eyesLevel = 1;
+  int _brainLevel = 1;
+  
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _initData();
+  }
+
+  Future<void> _initData() async {
+    try {
+      // initState sırasında (widget tree build olurken) provider state'ini doğrudan değiştirmek hataya yol açar, bu yüzden Future.microtask kullanıyoruz.
+      Future.microtask(() => ref.read(storeProvider.notifier).fetchStoreData());
+      
+      await _fetchCharacterStats();
+      await _fetchTodayEntries();
+    } catch (e) {
+      print("Init Data genel hatası: \$e");
+    } finally {
+      if (mounted) {
+        setState(() { _isLoading = false; });
+      }
+    }
+  }
+
+  Future<void> _fetchTodayEntries() async {
+    try {
+      final dateStr = _currentVirtualDate.toIso8601String();
+      final entriesResponse = await ApiClient.dio.get('/tracking/entries/today', queryParameters: {'date': dateStr});
+      final entries = entriesResponse.data as List;
+      
+      num getValue(String t) {
+        final entry = entries.firstWhere((e) => e['type'] == t, orElse: () => null);
+        return entry != null ? entry['value'] : 0;
+      }
+
+      if (mounted) {
+        setState(() {
+          _todaySteps = getValue('steps').toInt();
+          _todayFocus = getValue('focus');
+          _todaySleep = getValue('sleep');
+          _todayScreenTime = getValue('screenTime');
+        });
+      }
+    } catch (e) {
+      print("Bugünün verileri alınamadı: $e");
+    }
+  }
+
+  double _calculateDailyXp() {
+    double stepsXp = (_todaySteps / 12000) * 500;
+    double focusXp = (_todayFocus / 120) * 500;
+    
+    double s = _todaySleep > 9 ? 9 : _todaySleep.toDouble();
+    double sleepXp = (s / 8) * 500;
+    
+    double sc = ((8 - _todayScreenTime) / 8) * 500;
+    double screenXp = sc < 0 ? 0 : sc;
+
+    return stepsXp + focusXp + sleepXp + screenXp;
+  }
+
+  Future<void> _syncEntryToBackend(String type, num value) async {
+    try {
+      await ApiClient.dio.post('/tracking/entry', data: {
+        'type': type,
+        'value': value,
+        'date': _currentVirtualDate.toIso8601String(),
+      });
+      // Veri güncellendiğinde global XP'yi de yenilemek için store'u fetch et
+      ref.read(storeProvider.notifier).fetchStoreData();
+      
+      // Aynı zamanda backend'de quest'ler tamamlanmış olabilir, quest havuzunu da yenile!
+      ref.read(questsProvider.notifier).fetchQuests();
+    } catch (e) {
+      print("$type senkronizasyon hatası: $e");
+    }
+  }
+
+  Future<void> _fetchCharacterStats() async {
+    try {
+      final response = await ApiClient.dio.get('/tracking/profile');
+      final profile = response.data;
+      final stats = profile['stats'] as List;
+      
+      int getLevel(String type) {
+        final stat = stats.firstWhere((s) => s['statType'] == type, orElse: () => {'level': 0});
+        return stat['level'];
+      }
+      
+      if (mounted) {
+        setState(() {
+          _legsLevel = getLevel('legs');
+          _energyLevel = getLevel('energy');
+          _eyesLevel = getLevel('eyes');
+          _brainLevel = getLevel('brain');
+        });
+      }
+    } catch (e) {
+      print("Profil çekme hatası: $e");
+    }
+  }
+
+  void _showManualEntryDialog(String title, String hint, String suffix, String type) {
+    final controller = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(
+            hintText: hint,
+            suffixText: suffix
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('İptal')),
+          ElevatedButton(
+            onPressed: () async {
+              final val = num.tryParse(controller.text) ?? 0;
+              if (val > 0) {
+                await _syncEntryToBackend(type, val);
+                if (mounted) {
+                  setState(() {
+                    if (type == 'steps') _todaySteps = val.toInt();
+                    if (type == 'focus') _todayFocus = val;
+                    if (type == 'sleep') _todaySleep = val;
+                    if (type == 'screenTime') _todayScreenTime = val;
+                  });
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kayıt başarılı!')));
+                  Navigator.pop(context);
+                }
+              }
+            }, 
+            child: const Text('Kaydet')
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAddMenu() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.directions_walk, color: Colors.green),
+              title: const Text('Adım Ekle'),
+              onTap: () {
+                Navigator.pop(context);
+                _showManualEntryDialog('Adım Sayısı', 'Kaç adım attın?', 'adım', 'steps');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.timer, color: Colors.orange),
+              title: const Text('Odaklanma Süresi Ekle'),
+              onTap: () {
+                Navigator.pop(context);
+                _showManualEntryDialog('Odaklanma Süresi', 'Kaç dakika çalıştın?', 'dk', 'focus');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.bedtime, color: Colors.blue),
+              title: const Text('Uyku Süresi Ekle'),
+              onTap: () {
+                Navigator.pop(context);
+                _showManualEntryDialog('Uyku Süresi', 'Dün gece kaç saat uyudun?', 'saat', 'sleep');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.phone_android, color: Colors.purple),
+              title: const Text('Ekran Süresi Ekle'),
+              onTap: () {
+                Navigator.pop(context);
+                _showManualEntryDialog('Ekran Süresi', 'Kaç saat telefona baktın?', 'saat', 'screenTime');
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String get _characterAsset {
+    if (_legsLevel < 2) return 'assets/images/char_lvl_1.jpg';
+    if (_legsLevel == 2) return 'assets/images/char_lvl_2.jpg';
+    return 'assets/images/char_lvl_3.jpg';
+  }
+
+  Widget _buildStatBadge(IconData icon, String label, int level, Color color) {
+    return Column(
+      children: [
+        CircleAvatar(
+          backgroundColor: color.withOpacity(0.2),
+          child: Icon(icon, color: color),
+        ),
+        const SizedBox(height: 4),
+        Text(label, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+        Text('Lvl $level', style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+      ],
+    );
+  }
+
+  Widget _buildEquippedItems(WidgetRef ref) {
+    final inventory = ref.watch(storeProvider).inventory;
+    final equipped = inventory.where((i) => i['isEquipped'] == true).toList();
+    if (equipped.isEmpty) return const SizedBox();
+    
+    return Column(
+      children: [
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          alignment: WrapAlignment.center,
+          children: equipped.map((e) {
+            final item = e['item'];
+            return Chip(
+              label: Text(item['name'], style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+              backgroundColor: Colors.purple.shade50,
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _simulateDay() async {
+    try {
+      showDialog(
+        context: context, 
+        barrierDismissible: false,
+        builder: (_) => const Center(child: CircularProgressIndicator())
+      );
+      
+      // 1. Önce backend'e günü hesaplatıyoruz
+      await ApiClient.dio.post('/tracking/simulate-day', data: {
+        'date': _currentVirtualDate.toIso8601String()
+      });
+      
+      // 2. Gün atlıyoruz
+      setState(() {
+        _virtualDaysOffset++;
+        _todaySteps = 0;
+        _todayFocus = 0;
+        _todaySleep = 0;
+        _todayScreenTime = 0;
+      });
+      
+      // 3. Yeni statüleri çekiyoruz
+      await _fetchCharacterStats();
+      
+      // 4. Store'u ve global XP'yi yenile
+      ref.read(storeProvider.notifier).fetchStoreData();
+      ref.read(questsProvider.notifier).fetchQuests();
+      
+      if (mounted) {
+        Navigator.pop(context); // close dialog
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Gün atlatıldı! Yeni tarih: ${_currentVirtualDate.toString().split(' ')[0]}'),
+        ));
+      }
+    } catch (e) {
+      if (mounted) Navigator.pop(context); // close dialog
+      print("Gün atlatma hatası: $e");
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Pablo'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.fast_forward, color: Colors.greenAccent),
+            tooltip: 'Gün Atlat (Test)',
+            onPressed: _simulateDay,
+          ),
+          ActionChip(
+            avatar: const Text('🪙'),
+            label: Text('${ref.watch(storeProvider).coinBalance}', style: const TextStyle(fontWeight: FontWeight.bold)),
+            backgroundColor: Colors.amber.shade100,
+            side: BorderSide.none,
+            onPressed: () {
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const StoreScreen()));
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.logout),
+            onPressed: () => ref.read(authProvider.notifier).logout(),
+          )
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _showAddMenu,
+        icon: const Icon(Icons.add),
+        label: const Text('Veri Ekle'),
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 12.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // --- Karakter ve Yeni Statüler Alanı ---
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: Colors.deepPurple.withOpacity(0.3), width: 2),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      'Karakter Lv.${ref.watch(storeProvider).level}',
+                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.deepPurple),
+                    ),
+                    Text(
+                      '${ref.watch(storeProvider).totalXp.toInt()} XP',
+                      style: TextStyle(fontSize: 14, color: Colors.grey.shade600, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 12),
+                    Image.asset(
+                      _characterAsset,
+                      height: 120,
+                      fit: BoxFit.contain,
+                    ),
+                    // Kuşanılan Eşyalar
+                    _buildEquippedItems(ref),
+                    
+                    const Divider(height: 32),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        _buildStatBadge(Icons.directions_walk, 'Bacak', _legsLevel, Colors.teal),
+                        _buildStatBadge(Icons.bedtime, 'Enerji', _energyLevel, Colors.blue),
+                        _buildStatBadge(Icons.remove_red_eye, 'Göz', _eyesLevel, Colors.green),
+                        _buildStatBadge(Icons.psychology, 'Beyin', _brainLevel, Colors.orange),
+                      ],
+                    )
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Günlük Performans', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade100,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text('+${_calculateDailyXp().toInt()} XP', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
+                  )
+                ],
+              ),
+              const SizedBox(height: 12),
+              
+              // --- Takip Edilen Veriler ---
+              Expanded(
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Expanded(child: _buildTrackerCard('Adım', _todaySteps, 10000, 'adım', Colors.greenAccent)),
+                          const SizedBox(width: 16),
+                          Expanded(child: _buildTrackerCard('Odak', _todayFocus, 120, 'dk', Colors.orangeAccent)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Expanded(child: _buildTrackerCard('Uyku', _todaySleep, 8, 'saat', Colors.blueAccent)),
+                          const SizedBox(width: 16),
+                          Expanded(child: _buildTrackerCard('Ekran', _todayScreenTime, 4, 'saat', Colors.purpleAccent, isReverse: true)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTrackerCard(String title, num value, num target, String unit, Color color, {bool isReverse = false}) {
+    double progress;
+    if (target > 0) {
+      if (isReverse) {
+        // Ekran süresi için hedef 4 saat, azsa iyi, çoksa kötü. Biz progressi doluluk olarak değil uyarı olarak verebiliriz
+        // Ya da basitçe doluluk oranı (0 ile 1 arası). 4 saati geçince %100 dolar.
+        progress = (value / target).clamp(0.0, 1.0).toDouble();
+      } else {
+        progress = (value / target).clamp(0.0, 1.0).toDouble();
+      }
+    } else {
+      progress = 0;
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(8), // Reduced from 12
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, 4))
+        ],
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 4), // Reduced from 8
+          Expanded(
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox(
+                  width: 60, // Reduced from 70
+                  height: 60,
+                  child: CircularProgressIndicator(
+                    value: progress,
+                    strokeWidth: 6,
+                    backgroundColor: Colors.grey.withOpacity(0.2),
+                    color: (isReverse && progress == 1.0) ? Colors.redAccent : color,
+                  ),
+                ),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(value.toStringAsFixed(value is int || value == value.roundToDouble() ? 0 : 1), 
+                         style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                    Text('/ $target', style: TextStyle(color: Colors.grey.shade500, fontSize: 9)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

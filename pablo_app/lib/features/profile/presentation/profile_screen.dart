@@ -1,0 +1,191 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/network/api_client.dart';
+import '../../store/providers/store_provider.dart';
+
+class ProfileScreen extends ConsumerStatefulWidget {
+  const ProfileScreen({super.key});
+
+  @override
+  ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends ConsumerState<ProfileScreen> {
+  bool _isLoading = true;
+  List _stats = [];
+  List _badges = [];
+  List _personalBests = [];
+  List _inventory = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchProfile();
+  }
+
+  Future<void> _fetchProfile() async {
+    try {
+      final res = await ApiClient.dio.get('/tracking/profile');
+      if (mounted) {
+        setState(() {
+          _stats = res.data['stats'] ?? [];
+          _badges = res.data['badges'] ?? [];
+          _personalBests = res.data['personalBests'] ?? [];
+          _inventory = res.data['inventory'] ?? [];
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      print('Profil hatası: $e');
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  int _getLevel(String type) {
+    final stat = _stats.firstWhere((s) => s['statType'] == type, orElse: () => {'level': 0});
+    return stat['level'];
+  }
+
+  String get _characterAsset {
+    final legsLvl = _getLevel('legs');
+    if (legsLvl < 2) return 'assets/images/char_lvl_1.jpg';
+    if (legsLvl == 2) return 'assets/images/char_lvl_2.jpg';
+    return 'assets/images/char_lvl_3.jpg';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    final storeState = ref.watch(storeProvider);
+    final theme = Theme.of(context);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Profilim', style: TextStyle(fontWeight: FontWeight.bold)),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+      ),
+      body: RefreshIndicator(
+        onRefresh: _fetchProfile,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            // Character Card
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: theme.cardColor,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: Colors.deepPurple.withOpacity(0.3), width: 2),
+                boxShadow: [
+                  BoxShadow(color: Colors.black.withOpacity(0.2), blurRadius: 10, offset: const Offset(0, 4))
+                ]
+              ),
+              child: Column(
+                children: [
+                  Text(
+                    'Karakter Lv.${storeState.level}',
+                    style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.deepPurpleAccent),
+                  ),
+                  const SizedBox(height: 4),
+                  Text('${storeState.totalXp.toInt()} Toplam XP', style: TextStyle(color: Colors.grey.shade400)),
+                  const SizedBox(height: 16),
+                  Image.asset(
+                    _characterAsset,
+                    height: 120,
+                    fit: BoxFit.contain,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+
+            // Stats Grid
+            const Text('Karakter Statları', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                _buildStatBadge(Icons.directions_walk, 'Bacak', _getLevel('legs'), Colors.teal),
+                _buildStatBadge(Icons.bedtime, 'Enerji', _getLevel('energy'), Colors.blue),
+                _buildStatBadge(Icons.remove_red_eye, 'Göz', _getLevel('eyes'), Colors.green),
+                _buildStatBadge(Icons.psychology, 'Beyin', _getLevel('brain'), Colors.orange),
+              ],
+            ),
+            const SizedBox(height: 32),
+
+            // Badges
+            const Text('Kazanılan Rozetler', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            if (_badges.isEmpty)
+              const Text('Henüz rozet kazanmadın.', style: TextStyle(color: Colors.grey))
+            else
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: _badges.map((b) => _buildBadgeItem(b['badgeCode'])).toList(),
+              ),
+            const SizedBox(height: 32),
+
+            // Personal Bests
+            const Text('Kişisel Rekorlar', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            if (_personalBests.isEmpty)
+              const Text('Henüz bir rekorun yok.', style: TextStyle(color: Colors.grey))
+            else
+              ..._personalBests.map((pb) => ListTile(
+                leading: const Icon(Icons.emoji_events, color: Colors.amber),
+                title: Text('${pb['statType'].toString().toUpperCase()} Rekoru'),
+                subtitle: Text('En iyi değer: ${pb['value']}'),
+                trailing: const Icon(Icons.star, color: Colors.amber),
+                tileColor: theme.cardColor,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              )).toList(),
+            const SizedBox(height: 24),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatBadge(IconData icon, String label, int level, Color color) {
+    return Column(
+      children: [
+        CircleAvatar(
+          radius: 28,
+          backgroundColor: color.withOpacity(0.2),
+          child: Icon(icon, color: color, size: 28),
+        ),
+        const SizedBox(height: 8),
+        Text(label, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+        Text('Lvl $level', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+      ],
+    );
+  }
+
+  Widget _buildBadgeItem(String code) {
+    String title = code.split('_').map((w) => w[0].toUpperCase() + w.substring(1)).join(' ');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.deepPurple.withOpacity(0.2),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.deepPurpleAccent.withOpacity(0.5))
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.military_tech, color: Colors.amber, size: 20),
+          const SizedBox(width: 8),
+          Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,216 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id               String   @id @default(uuid())
+  email            String   @unique
+  passwordHash     String
+  username         String   @unique
+  isPrivate        Boolean  @default(false)
+  coinBalance      Int      @default(0)
+  totalXp          Float    @default(0)
+  level            Int      @default(1)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // İlişkiler (Relations)
+  characterStats   CharacterStat[]
+  trackingEntries  TrackingEntry[]
+  trackingSettings TrackingSetting[]
+  
+  // Sosyal İlişkiler
+  clanMembers      ClanMember[]
+  friendships      Friendship[] @relation("UserFriendships")
+  friendsOf        Friendship[] @relation("FriendUser")
+  
+  // Görevler
+  userQuests       UserQuest[]
+  
+  // Mağaza ve Çanta
+  inventory        UserInventory[]
+
+  // Başarımlar (Badges) ve Rekorlar
+  badges           UserBadge[]
+  personalBests    PersonalBest[]
+}
+
+// Karakterin bacak, zeka gibi statülerini tutar
+model CharacterStat {
+  id             String   @id @default(uuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  statType       String   // Örn: 'legs', 'brain', 'eyes', 'energy'
+  level          Int      @default(0)
+  rollingAvg7d   Float    @default(0.0)
+  updatedAt      DateTime @updatedAt
+
+  @@unique([userId, statType])
+}
+
+// Günlük atılan adım, içilen su vb. veriler
+model TrackingEntry {
+  id             String   @id @default(uuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type           String   // Örn: 'steps', 'water'
+  value          Float
+  date           DateTime // Günün 00:00'a yuvarlanmış tarihi (Sadece gün bazlı takip için)
+  createdAt      DateTime @default(now())
+
+  @@unique([userId, type, date]) // Bir kullanıcının bir günde sadece 1 adet "adım" toplam verisi olabilir
+}
+
+// Hangi takiplerin açık olduğu ve hedefler (Kullanıcı Ayarları)
+model TrackingSetting {
+  id             String   @id @default(uuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type           String   // Örn: 'steps'
+  isEnabled      Boolean  @default(true)
+  dailyGoal      Float?   // Örn: 10000 adım
+
+  @@unique([userId, type])
+}
+
+// ================= SOSYAL ÖZELLİKLER =================
+
+model Clan {
+  id          String       @id @default(uuid())
+  name        String       @unique
+  description String?
+  createdAt   DateTime     @default(now())
+  
+  members     ClanMember[]
+}
+
+model ClanMember {
+  id       String   @id @default(uuid())
+  clanId   String
+  clan     Clan     @relation(fields: [clanId], references: [id], onDelete: Cascade)
+  userId   String
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role     String   @default("MEMBER") // ADMIN, MEMBER
+  joinedAt DateTime @default(now())
+
+  @@unique([clanId, userId]) // Bir kullanıcı aynı klana iki kez katılamaz
+}
+
+model Friendship {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation("UserFriendships", fields: [userId], references: [id], onDelete: Cascade)
+  friendId  String
+  friend    User     @relation("FriendUser", fields: [friendId], references: [id], onDelete: Cascade)
+  status    String   @default("PENDING") // PENDING, ACCEPTED
+  createdAt DateTime @default(now())
+
+  @@unique([userId, friendId]) // Aynı arkadaşlık isteği tekrar atılamaz
+}
+
+// ================= GÖREV (QUEST) SİSTEMİ =================
+
+enum QuestType {
+  DAILY
+  CHALLENGE
+  STREAK
+  RECOVERY
+  GROWTH
+  EXPLORATION
+  BALANCE
+}
+
+enum StatType {
+  LEGS
+  BRAIN
+  ENERGY
+  EYES
+  GENERAL
+}
+
+model Quest {
+  id           String      @id @default(uuid())
+  title        String
+  description  String
+  type         QuestType   @default(DAILY)
+  statType     StatType    @default(GENERAL)
+  difficulty   Int         @default(1)
+  targetValue  Float       
+  coinReward   Int         @default(10)
+  xpReward     Int         @default(0)
+  rewardItemId String?     // Opsiyonel olarak bir eşya (unvan/rozet) ödülü
+  createdAt    DateTime    @default(now())
+
+  userQuests   UserQuest[]
+  rewardItem   StoreItem?  @relation(fields: [rewardItemId], references: [id])
+}
+
+model UserQuest {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questId     String
+  quest       Quest     @relation(fields: [questId], references: [id], onDelete: Cascade)
+  status      String    @default("ACTIVE") // ACTIVE, COMPLETED, FAILED
+  assignedAt  DateTime  @default(now())
+  completedAt DateTime?
+
+  @@unique([userId, questId, status]) // Aynı görev aktifken tekrar alınamaz
+}
+
+// ================= MAĞAZA (STORE) VE EKONOMİ =================
+
+model StoreItem {
+  id          String   @id @default(uuid())
+  name        String
+  description String
+  category    String   // Örn: 'hat', 'glasses', 'title'
+  price       Int
+  assetUrl    String?  // İleride resim URL'si veya asset path'i için
+  createdAt   DateTime @default(now())
+
+  owners      UserInventory[]
+  quests      Quest[]
+}
+
+model UserInventory {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  itemId      String
+  item        StoreItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  isEquipped  Boolean   @default(false)
+  purchasedAt DateTime  @default(now())
+
+  @@unique([userId, itemId]) // Bir kullanıcı aynı eşyayı birden fazla kez satın alamaz
+}
+
+// ================= BAŞARIMLAR VE REKORLAR (BADGES & ACHIEVEMENTS) =================
+
+model UserBadge {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badgeCode String   // Koddaki statik badge listesine referans
+  earnedAt  DateTime @default(now())
+
+  @@unique([userId, badgeCode]) // Bir kullanıcı aynı badge'i sadece bir kez kazanabilir
+}
+
+model PersonalBest {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  statType  String   // 'legs', 'brain', 'energy', 'eyes'
+  bestValue Float    // the highest 7-day average reached
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, statType])
+}

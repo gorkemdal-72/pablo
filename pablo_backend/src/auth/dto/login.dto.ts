@@ -1,0 +1,10 @@
+import { IsEmail, IsString, MinLength } from 'class-validator';
+
+export class LoginDto {
+  @IsEmail({}, { message: 'Geçerli bir e-posta adresi giriniz.' })
+  email: string;
+
+  @IsString()
+  @MinLength(6, { message: 'Şifreniz en az 6 karakter olmalıdır.' })
+  password: string;
+}
