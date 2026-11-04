@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION"/>
     <!-- Health Connect veya Google Fit üzerinden adım okuma -->
     <uses-permission android:name="android.permission.health.READ_STEPS"/>
+    <uses-permission android:name="android.permission.health.READ_SLEEP"/>
     <!-- Ekran süresi ölçümü için izin -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
 

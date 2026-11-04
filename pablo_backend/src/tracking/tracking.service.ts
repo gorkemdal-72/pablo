@@ -58,6 +58,10 @@ export class TrackingService {
       },
     });
 
+    if (existingEntry?.source === 'sensor' && source === 'manual') {
+      throw new BadRequestException('Bu veri telefondan otomatik alındı, elle değiştirilemez.');
+    }
+
     // 2. XP farkını hesapla
     const oldXp = existingEntry ? calculateXp(type, existingEntry.value) : 0;
     const xpDiff = calculateXp(type, value) - oldXp;

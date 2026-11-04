@@ -17,6 +17,14 @@ class ApiClient {
     },
   ));
 
+  // Sunucunun hata mesajını kullanıcıya gösterilecek metne çevirir
+  static String errorMessage(Object e) {
+    final data = e is DioException ? e.response?.data : null;
+    final msg = data is Map ? data['message'] : null;
+    if (msg is List) return msg.join('\n');
+    return msg?.toString() ?? 'İşlem başarısız, bağlantını kontrol et.';
+  }
+
   static void initialize() {
     // Her istek atılmadan önce araya girip (intercept) varsa JWT token'ı Header'a ekler
     dio.interceptors.add(

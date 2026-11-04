@@ -96,12 +96,10 @@ model ClanMember {
   id       String   @id @default(uuid())
   clanId   String
   clan     Clan     @relation(fields: [clanId], references: [id], onDelete: Cascade)
-  userId   String
+  userId   String   @unique // Bir kullanıcı aynı anda sadece bir klanda olabilir
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   role     String   @default("MEMBER") // ADMIN, MEMBER
   joinedAt DateTime @default(now())
-
-  @@unique([clanId, userId]) // Bir kullanıcı aynı klana iki kez katılamaz
 }
 
 model Friendship {

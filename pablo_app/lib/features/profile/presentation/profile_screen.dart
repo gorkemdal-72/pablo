@@ -5,7 +5,10 @@ import '../../store/providers/store_provider.dart';
 import 'settings_screen.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
-  const ProfileScreen({super.key});
+  // null ise kullanıcının kendi profili
+  final String? userId;
+
+  const ProfileScreen({super.key, this.userId});
 
   @override
   ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
@@ -18,6 +21,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   List _badges = [];
   List _personalBests = [];
   List _inventory = [];
+  String? _privateMessage;
+
+  bool get _isOwn => widget.userId == null;
 
   @override
   void initState() {
@@ -27,10 +33,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
   Future<void> _fetchProfile() async {
     try {
-      final res = await ApiClient.dio.get('/tracking/profile');
+      final res = await ApiClient.dio.get('/tracking/profile', queryParameters: {
+        if (widget.userId != null) 'userId': widget.userId,
+      });
       if (mounted) {
         setState(() {
           _user = res.data['user'];
+          _privateMessage = res.data['message'];
           _stats = res.data['stats'] ?? [];
           _badges = res.data['badges'] ?? [];
           _personalBests = res.data['personalBests'] ?? [];
@@ -73,19 +82,20 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Profilim', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: Text(_isOwn ? 'Profilim' : 'Profil', style: const TextStyle(fontWeight: FontWeight.bold)),
         backgroundColor: Colors.transparent,
         elevation: 0,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.settings),
-            onPressed: () async {
-              await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
-              if (mounted) {
-                _fetchProfile();
-              }
-            },
-          )
+          if (_isOwn)
+            IconButton(
+              icon: const Icon(Icons.settings),
+              onPressed: () async {
+                await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+                if (mounted) {
+                  _fetchProfile();
+                }
+              },
+            )
         ],
       ),
       body: RefreshIndicator(
@@ -121,6 +131,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 ],
               ),
 
+            if (_privateMessage != null)
+              Center(child: Text(_privateMessage!, style: const TextStyle(color: Colors.grey)))
+            else ...[
             // Character Card
             Container(
               padding: const EdgeInsets.all(24),
@@ -135,11 +148,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               child: Column(
                 children: [
                   Text(
-                    'Karakter Lv.${storeState.level}',
+                    'Karakter Lv.${_isOwn ? storeState.level : _user?['level'] ?? 1}',
                     style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.deepPurpleAccent),
                   ),
                   const SizedBox(height: 4),
-                  Text('${storeState.totalXp.toInt()} Toplam XP', style: TextStyle(color: Colors.grey.shade600)),
+                  if (_isOwn)
+                    Text('${storeState.totalXp.toInt()} Toplam XP', style: TextStyle(color: Colors.grey.shade600)),
                   const SizedBox(height: 16),
                   Image.asset(
                     _characterAsset,
@@ -169,7 +183,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             const Text('Kazanılan Rozetler', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
             const SizedBox(height: 12),
             if (_badges.isEmpty)
-              const Text('Henüz rozet kazanmadın.', style: TextStyle(color: Colors.grey))
+              const Text('Henüz rozet yok.', style: TextStyle(color: Colors.grey))
             else
               Wrap(
                 spacing: 12,
@@ -182,7 +196,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             const Text('Kişisel Rekorlar', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
             const SizedBox(height: 12),
             if (_personalBests.isEmpty)
-              const Text('Henüz bir rekorun yok.', style: TextStyle(color: Colors.grey))
+              const Text('Henüz rekor yok.', style: TextStyle(color: Colors.grey))
             else
               ..._personalBests.map((pb) {
                 // Format bestValue
@@ -209,6 +223,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                 );
               }).toList(),
+            ],
             const SizedBox(height: 24),
           ],
         ),

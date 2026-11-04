@@ -1,5 +1,3 @@
-import 'dart:io';
-import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,6 +26,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
   // app_usage izin yoksa her çağrıda Ayarlar'ı açıyor; izin görülene kadar oturumda en fazla 2 kez dene
   int _screenTimeTries = 0;
   bool _screenTimeGranted = false;
+  // İzin ekranından dönüş "resumed" tetikler; açılıştaki senkronla üst üste binmesin
+  bool _isSyncing = false;
+  // Uyku telefondan geldiyse elle giriş gizlenir
+  bool _sleepFromSensor = false;
 
   // "Gün Atlat" sadece debug sürümünde var, release'de offset hep 0
   int _virtualDaysOffset = 0;
@@ -66,20 +68,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
 
   // Adım ve ekran süresini telefondan okuyup sunucuya yazar (sadece gerçek "bugün" için)
   Future<void> _syncSensors() async {
-    if (!Platform.isAndroid || _virtualDaysOffset != 0) return;
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    if (!isAndroid || _virtualDaysOffset != 0 || _isSyncing) return;
 
-    if (await HealthService.requestPermissions()) {
+    _isSyncing = true;
+    try {
+      await HealthService.requestPermissions();
+
       final steps = await HealthService.getTodaySteps();
       if (steps > 0) await _syncEntryToBackend('steps', steps, source: 'sensor');
-    }
 
-    if (_screenTimeGranted || _screenTimeTries < 2) {
-      _screenTimeTries++;
-      final hours = await AppUsageService.getTodayScreenTime();
-      if (hours > 0) {
-        _screenTimeGranted = true;
-        await _syncEntryToBackend('screenTime', hours, source: 'sensor');
+      final sleepHours = await HealthService.getLastNightSleepHours();
+      if (sleepHours > 0) await _syncEntryToBackend('sleep', sleepHours, source: 'sensor');
+
+      if (_screenTimeGranted || _screenTimeTries < 2) {
+        _screenTimeTries++;
+        final hours = await AppUsageService.getTodayScreenTime();
+        if (hours > 0) {
+          _screenTimeGranted = true;
+          await _syncEntryToBackend('screenTime', hours, source: 'sensor');
+        }
       }
+    } finally {
+      _isSyncing = false;
     }
   }
 
@@ -120,6 +131,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
           _todayScreenTime = getValue('screenTime');
           // XP sunucuda hesaplanıyor, burada sadece topluyoruz
           _todayXp = entries.fold<num>(0, (sum, e) => sum + (e['xp'] ?? 0));
+          _sleepFromSensor = entries.any((e) => e['type'] == 'sleep' && e['source'] == 'sensor');
         });
       }
     } catch (e) {
@@ -144,10 +156,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
       return null;
     } catch (e) {
       print("$type senkronizasyon hatası: $e");
-      final data = e is DioException ? e.response?.data : null;
-      final msg = data is Map ? data['message'] : null;
-      if (msg is List) return msg.join('\n');
-      return msg?.toString() ?? 'Kayıt başarısız, bağlantını kontrol et.';
+      return ApiClient.errorMessage(e);
     }
   }
 
@@ -242,14 +251,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
                 _showManualEntryDialog('Odaklanma Süresi', 'Kaç dakika çalıştın?', 'dk', 'focus');
               },
             ),
-            ListTile(
-              leading: const Icon(Icons.bedtime, color: Colors.blue),
-              title: const Text('Uyku Süresi Ekle'),
-              onTap: () {
-                Navigator.pop(context);
-                _showManualEntryDialog('Uyku Süresi', 'Dün gece kaç saat uyudun?', 'saat', 'sleep');
-              },
-            ),
+            if (!_sleepFromSensor)
+              ListTile(
+                leading: const Icon(Icons.bedtime, color: Colors.blue),
+                title: const Text('Uyku Süresi Ekle'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showManualEntryDialog('Uyku Süresi', 'Dün gece kaç saat uyudun?', 'saat', 'sleep');
+                },
+              ),
             if (kDebugMode)
               ListTile(
                 leading: const Icon(Icons.phone_android, color: Colors.purple),
