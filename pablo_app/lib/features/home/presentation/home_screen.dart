@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/services/health_service.dart';
@@ -15,15 +18,23 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends ConsumerState<HomeScreen> {
+class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObserver {
   int _todaySteps = 0;
   num _todayFocus = 0;
   num _todaySleep = 0;
   num _todayScreenTime = 0;
+  num _todayXp = 0;
 
+  // app_usage izin yoksa her çağrıda Ayarlar'ı açıyor; izin görülene kadar oturumda en fazla 2 kez dene
+  int _screenTimeTries = 0;
+  bool _screenTimeGranted = false;
+
+  // "Gün Atlat" sadece debug sürümünde var, release'de offset hep 0
   int _virtualDaysOffset = 0;
   DateTime get _currentVirtualDate => DateTime.now().add(Duration(days: _virtualDaysOffset));
-  
+  // Sunucu takvim gününü YYYY-MM-DD olarak bekliyor
+  String get _dayStr => _currentVirtualDate.toIso8601String().substring(0, 10);
+
   // 4 Farklı Karakter Seviyesi
   int _legsLevel = 1;
   int _energyLevel = 1;
@@ -35,7 +46,41 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initData();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Uygulamaya geri dönülünce adımlar artmış olabilir
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _syncSensors().then((_) => _fetchTodayEntries());
+    }
+  }
+
+  // Adım ve ekran süresini telefondan okuyup sunucuya yazar (sadece gerçek "bugün" için)
+  Future<void> _syncSensors() async {
+    if (!Platform.isAndroid || _virtualDaysOffset != 0) return;
+
+    if (await HealthService.requestPermissions()) {
+      final steps = await HealthService.getTodaySteps();
+      if (steps > 0) await _syncEntryToBackend('steps', steps, source: 'sensor');
+    }
+
+    if (_screenTimeGranted || _screenTimeTries < 2) {
+      _screenTimeTries++;
+      final hours = await AppUsageService.getTodayScreenTime();
+      if (hours > 0) {
+        _screenTimeGranted = true;
+        await _syncEntryToBackend('screenTime', hours, source: 'sensor');
+      }
+    }
   }
 
   Future<void> _initData() async {
@@ -52,12 +97,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         setState(() { _isLoading = false; });
       }
     }
+    // İzin ekranları yükleme ekranını bekletmesin diye ekran açıldıktan sonra
+    await _syncSensors();
+    await _fetchTodayEntries();
   }
 
   Future<void> _fetchTodayEntries() async {
     try {
-      final dateStr = _currentVirtualDate.toIso8601String();
-      final entriesResponse = await ApiClient.dio.get('/tracking/entries/today', queryParameters: {'date': dateStr});
+      final entriesResponse = await ApiClient.dio.get('/tracking/entries/today', queryParameters: {'date': _dayStr});
       final entries = entriesResponse.data as List;
       
       num getValue(String t) {
@@ -71,6 +118,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           _todayFocus = getValue('focus');
           _todaySleep = getValue('sleep');
           _todayScreenTime = getValue('screenTime');
+          // XP sunucuda hesaplanıyor, burada sadece topluyoruz
+          _todayXp = entries.fold<num>(0, (sum, e) => sum + (e['xp'] ?? 0));
         });
       }
     } catch (e) {
@@ -78,33 +127,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
-  double _calculateDailyXp() {
-    double stepsXp = (_todaySteps / 12000) * 500;
-    double focusXp = (_todayFocus / 120) * 500;
-    
-    double s = _todaySleep > 9 ? 9 : _todaySleep.toDouble();
-    double sleepXp = (s / 8) * 500;
-    
-    double sc = ((8 - _todayScreenTime) / 8) * 500;
-    double screenXp = sc < 0 ? 0 : sc;
-
-    return stepsXp + focusXp + sleepXp + screenXp;
-  }
-
-  Future<void> _syncEntryToBackend(String type, num value) async {
+  // Başarılıysa null, değilse kullanıcıya gösterilecek hata mesajını döndürür
+  Future<String?> _syncEntryToBackend(String type, num value, {String source = 'manual'}) async {
     try {
       await ApiClient.dio.post('/tracking/entry', data: {
         'type': type,
         'value': value,
-        'date': _currentVirtualDate.toIso8601String(),
+        'date': _dayStr,
+        'source': source,
       });
       // Veri güncellendiğinde global XP'yi de yenilemek için store'u fetch et
       ref.read(storeProvider.notifier).fetchStoreData();
-      
+
       // Aynı zamanda backend'de quest'ler tamamlanmış olabilir, quest havuzunu da yenile!
       ref.read(questsProvider.notifier).fetchQuests();
+      return null;
     } catch (e) {
       print("$type senkronizasyon hatası: $e");
+      final data = e is DioException ? e.response?.data : null;
+      final msg = data is Map ? data['message'] : null;
+      if (msg is List) return msg.join('\n');
+      return msg?.toString() ?? 'Kayıt başarısız, bağlantını kontrol et.';
     }
   }
 
@@ -150,16 +193,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('İptal')),
           ElevatedButton(
             onPressed: () async {
-              final val = num.tryParse(controller.text) ?? 0;
+              final val = num.tryParse(controller.text.replaceAll(',', '.')) ?? 0;
               if (val > 0) {
-                await _syncEntryToBackend(type, val);
-                if (mounted) {
-                  setState(() {
-                    if (type == 'steps') _todaySteps = val.toInt();
-                    if (type == 'focus') _todayFocus = val;
-                    if (type == 'sleep') _todaySleep = val;
-                    if (type == 'screenTime') _todayScreenTime = val;
-                  });
+                final error = await _syncEntryToBackend(type, val);
+                if (!context.mounted) return;
+                if (error != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+                  return;
+                }
+                await _fetchTodayEntries();
+                if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kayıt başarılı!')));
                   Navigator.pop(context);
                 }
@@ -181,14 +224,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       builder: (context) => SafeArea(
         child: Wrap(
           children: [
-            ListTile(
-              leading: const Icon(Icons.directions_walk, color: Colors.green),
-              title: const Text('Adım Ekle'),
-              onTap: () {
-                Navigator.pop(context);
-                _showManualEntryDialog('Adım Sayısı', 'Kaç adım attın?', 'adım', 'steps');
-              },
-            ),
+            // Adım ve ekran süresi telefondan otomatik geliyor; elle giriş sadece debug/emülatör için
+            if (kDebugMode)
+              ListTile(
+                leading: const Icon(Icons.directions_walk, color: Colors.green),
+                title: const Text('Adım Ekle (Test)'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showManualEntryDialog('Adım Sayısı', 'Kaç adım attın?', 'adım', 'steps');
+                },
+              ),
             ListTile(
               leading: const Icon(Icons.timer, color: Colors.orange),
               title: const Text('Odaklanma Süresi Ekle'),
@@ -205,14 +250,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 _showManualEntryDialog('Uyku Süresi', 'Dün gece kaç saat uyudun?', 'saat', 'sleep');
               },
             ),
-            ListTile(
-              leading: const Icon(Icons.phone_android, color: Colors.purple),
-              title: const Text('Ekran Süresi Ekle'),
-              onTap: () {
-                Navigator.pop(context);
-                _showManualEntryDialog('Ekran Süresi', 'Kaç saat telefona baktın?', 'saat', 'screenTime');
-              },
-            ),
+            if (kDebugMode)
+              ListTile(
+                leading: const Icon(Icons.phone_android, color: Colors.purple),
+                title: const Text('Ekran Süresi Ekle (Test)'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showManualEntryDialog('Ekran Süresi', 'Kaç saat telefona baktın?', 'saat', 'screenTime');
+                },
+              ),
           ],
         ),
       ),
@@ -270,18 +316,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         builder: (_) => const Center(child: CircularProgressIndicator())
       );
       
-      // 1. Önce backend'e günü hesaplatıyoruz
-      await ApiClient.dio.post('/tracking/simulate-day', data: {
-        'date': _currentVirtualDate.toIso8601String()
-      });
-      
-      // 2. Gün atlıyoruz
+      // 1. Önce lokalde gün atlıyoruz
       setState(() {
         _virtualDaysOffset++;
         _todaySteps = 0;
         _todayFocus = 0;
         _todaySleep = 0;
         _todayScreenTime = 0;
+      });
+
+      // 2. Yeni tarihi backend'e gönderiyoruz
+      await ApiClient.dio.post('/tracking/simulate-day', data: {
+        'date': _currentVirtualDate.toIso8601String()
       });
       
       // 3. Yeni statüleri çekiyoruz
@@ -313,11 +359,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       appBar: AppBar(
         title: const Text('Pablo'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.fast_forward, color: Colors.greenAccent),
-            tooltip: 'Gün Atlat (Test)',
-            onPressed: _simulateDay,
-          ),
+          if (kDebugMode)
+            IconButton(
+              icon: const Icon(Icons.fast_forward, color: Colors.greenAccent),
+              tooltip: 'Gün Atlat (Test)',
+              onPressed: _simulateDay,
+            ),
           ActionChip(
             avatar: const Text('🪙'),
             label: Text('${ref.watch(storeProvider).coinBalance}', style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -397,7 +444,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       color: Colors.amber.shade100,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Text('+${_calculateDailyXp().toInt()} XP', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
+                    child: Text('+${_todayXp.toInt()} XP', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
                   )
                 ],
               ),

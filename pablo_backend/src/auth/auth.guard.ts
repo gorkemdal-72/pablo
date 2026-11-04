@@ -16,7 +16,7 @@ export class AuthGuard implements CanActivate {
     
     try {
       const payload = await this.jwtService.verifyAsync(token, {
-        secret: process.env.JWT_SECRET || 'super-secret-key-for-pablo',
+        secret: process.env.JWT_SECRET,
       });
       // Token çözüldü, kullanıcı bilgisini (id vb.) request'e ekle
       request['user'] = payload;

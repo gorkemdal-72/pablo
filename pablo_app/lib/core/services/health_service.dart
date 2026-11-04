@@ -5,16 +5,28 @@ import 'dart:io';
 class HealthService {
   static final Health _health = Health();
 
+  static bool _configured = false;
+
   static Future<bool> requestPermissions() async {
     // Sadece adım verisini iste (Uyku artık manuel girilecek)
     final types = [HealthDataType.STEPS];
-    
-    if (Platform.isAndroid) {
-      await Permission.activityRecognition.request();
-    }
 
-    bool requested = await _health.requestAuthorization(types);
-    return requested;
+    try {
+      if (!_configured) {
+        await _health.configure();
+        _configured = true;
+      }
+      // İzin zaten varsa her açılışta izin ekranı göstermeyelim
+      if (await _health.hasPermissions(types) == true) return true;
+
+      if (Platform.isAndroid) {
+        await Permission.activityRecognition.request();
+      }
+      return await _health.requestAuthorization(types);
+    } catch (e) {
+      print("Health izni alınamadı (Health Connect yüklü olmayabilir): $e");
+      return false;
+    }
   }
 
   static Future<int> getTodaySteps() async {

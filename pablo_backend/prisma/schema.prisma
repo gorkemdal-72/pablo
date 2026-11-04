@@ -63,6 +63,7 @@ model TrackingEntry {
   type           String   // Örn: 'steps', 'water'
   value          Float
   date           DateTime // Günün 00:00'a yuvarlanmış tarihi (Sadece gün bazlı takip için)
+  source         String   @default("manual") // sensor, manual
   createdAt      DateTime @default(now())
 
   @@unique([userId, type, date]) // Bir kullanıcının bir günde sadece 1 adet "adım" toplam verisi olabilir
@@ -119,6 +120,8 @@ model Friendship {
 
 enum QuestType {
   DAILY
+  WEEKLY
+  MONTHLY
   CHALLENGE
   STREAK
   RECOVERY
@@ -161,6 +164,7 @@ model UserQuest {
   status      String    @default("ACTIVE") // ACTIVE, COMPLETED, FAILED
   assignedAt  DateTime  @default(now())
   completedAt DateTime?
+  endDate     DateTime? // Görevin bitiş tarihi (Günlükse gün sonu, haftalıksa hafta sonu vb.)
 
   @@unique([userId, questId, status]) // Aynı görev aktifken tekrar alınamaz
 }

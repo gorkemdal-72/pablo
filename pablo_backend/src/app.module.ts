@@ -11,7 +11,6 @@ import { FriendsModule } from './friends/friends.module';
 import { LeaderboardModule } from './leaderboard/leaderboard.module';
 import { QuestsModule } from './quests/quests.module';
 import { StoreModule } from './store/store.module';
-import { DebugController } from './debug.controller';
 
 @Module({
   imports: [
@@ -26,7 +25,7 @@ import { DebugController } from './debug.controller';
     QuestsModule,
     StoreModule,
   ],
-  controllers: [AppController, DebugController],
+  controllers: [AppController],
   providers: [AppService],
 })
 export class AppModule {}

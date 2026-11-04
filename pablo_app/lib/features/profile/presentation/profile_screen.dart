@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
 import '../../store/providers/store_provider.dart';
+import 'settings_screen.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
@@ -12,6 +13,7 @@ class ProfileScreen extends ConsumerStatefulWidget {
 
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   bool _isLoading = true;
+  Map<String, dynamic>? _user;
   List _stats = [];
   List _badges = [];
   List _personalBests = [];
@@ -28,6 +30,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       final res = await ApiClient.dio.get('/tracking/profile');
       if (mounted) {
         setState(() {
+          _user = res.data['user'];
           _stats = res.data['stats'] ?? [];
           _badges = res.data['badges'] ?? [];
           _personalBests = res.data['personalBests'] ?? [];
@@ -44,8 +47,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   int _getLevel(String type) {
-    final stat = _stats.firstWhere((s) => s['statType'] == type, orElse: () => {'level': 0});
-    return stat['level'];
+    // If stat doesn't exist, default level is 1
+    final stat = _stats.firstWhere(
+      (s) => s['statType'].toString().toLowerCase() == type.toLowerCase(), 
+      orElse: () => {'level': 1}
+    );
+    return stat['level'] ?? 1;
   }
 
   String get _characterAsset {
@@ -69,12 +76,51 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         title: const Text('Profilim', style: TextStyle(fontWeight: FontWeight.bold)),
         backgroundColor: Colors.transparent,
         elevation: 0,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.settings),
+            onPressed: () async {
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+              if (mounted) {
+                _fetchProfile();
+              }
+            },
+          )
+        ],
       ),
       body: RefreshIndicator(
         onRefresh: _fetchProfile,
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            // User Info
+            if (_user != null)
+              Column(
+                children: [
+                  CircleAvatar(
+                    radius: 40,
+                    backgroundColor: Colors.deepPurple.withOpacity(0.2),
+                    child: Text(
+                      _user!['username'] != null && _user!['username'].toString().isNotEmpty
+                          ? _user!['username'][0].toString().toUpperCase()
+                          : '?',
+                      style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: Colors.deepPurple),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '@${_user!['username'] ?? 'Kullanıcı'}',
+                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                  ),
+                  if (_user!['email'] != null)
+                    Text(
+                      _user!['email'],
+                      style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
+                    ),
+                  const SizedBox(height: 24),
+                ],
+              ),
+
             // Character Card
             Container(
               padding: const EdgeInsets.all(24),
@@ -83,7 +129,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(color: Colors.deepPurple.withOpacity(0.3), width: 2),
                 boxShadow: [
-                  BoxShadow(color: Colors.black.withOpacity(0.2), blurRadius: 10, offset: const Offset(0, 4))
+                  BoxShadow(color: Colors.black.withOpacity(0.1), blurRadius: 10, offset: const Offset(0, 4))
                 ]
               ),
               child: Column(
@@ -93,7 +139,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.deepPurpleAccent),
                   ),
                   const SizedBox(height: 4),
-                  Text('${storeState.totalXp.toInt()} Toplam XP', style: TextStyle(color: Colors.grey.shade400)),
+                  Text('${storeState.totalXp.toInt()} Toplam XP', style: TextStyle(color: Colors.grey.shade600)),
                   const SizedBox(height: 16),
                   Image.asset(
                     _characterAsset,
@@ -138,15 +184,31 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             if (_personalBests.isEmpty)
               const Text('Henüz bir rekorun yok.', style: TextStyle(color: Colors.grey))
             else
-              ..._personalBests.map((pb) => ListTile(
-                leading: const Icon(Icons.emoji_events, color: Colors.amber),
-                title: Text('${pb['statType'].toString().toUpperCase()} Rekoru'),
-                subtitle: Text('En iyi değer: ${pb['value']}'),
-                trailing: const Icon(Icons.star, color: Colors.amber),
-                tileColor: theme.cardColor,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              )).toList(),
+              ..._personalBests.map((pb) {
+                // Format bestValue
+                String formattedValue = pb['bestValue'].toString();
+                if (pb['bestValue'] is num) {
+                  num val = pb['bestValue'];
+                  if (val > 100) {
+                    formattedValue = val.toInt().toString();
+                  } else {
+                    formattedValue = val.toStringAsFixed(1);
+                    if (formattedValue.endsWith('.0')) {
+                      formattedValue = formattedValue.substring(0, formattedValue.length - 2);
+                    }
+                  }
+                }
+                
+                return ListTile(
+                  leading: const Icon(Icons.emoji_events, color: Colors.amber),
+                  title: Text('${pb['statType'].toString().toUpperCase()} Rekoru'),
+                  subtitle: Text('En iyi ortalama: $formattedValue'),
+                  trailing: const Icon(Icons.star, color: Colors.amber),
+                  tileColor: theme.cardColor,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                );
+              }).toList(),
             const SizedBox(height: 24),
           ],
         ),
@@ -164,7 +226,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ),
         const SizedBox(height: 8),
         Text(label, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-        Text('Lvl $level', style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+        Text('Lvl $level', style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
       ],
     );
   }
@@ -174,9 +236,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.deepPurple.withOpacity(0.2),
+        color: Colors.deepPurple.withOpacity(0.1),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.deepPurpleAccent.withOpacity(0.5))
+        border: Border.all(color: Colors.deepPurpleAccent.withOpacity(0.3))
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

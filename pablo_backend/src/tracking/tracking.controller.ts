@@ -1,5 +1,6 @@
-import { Controller, Post, Get, Body, UseGuards, Request, Query } from '@nestjs/common';
+import { Controller, Post, Get, Body, UseGuards, Request, Query, NotFoundException } from '@nestjs/common';
 import { TrackingService } from './tracking.service';
+import { SaveEntryDto } from './dto/save-entry.dto';
 import { AuthGuard } from '../auth/auth.guard';
 
 @UseGuards(AuthGuard) // Bu endpointleri sadece giriş yapmış kullanıcılar (JWT Token) çağırabilir
@@ -9,33 +10,64 @@ export class TrackingController {
 
   // Dinamik olarak her türlü takip verisini kaydeder
   @Post('entry')
-  async saveEntry(@Request() req: any, @Body() body: { type: string; value: number; date: string }) {
+  async saveEntry(@Request() req: any, @Body() body: SaveEntryDto) {
     // Mobil taraftan gelen dinamik veri girişi (steps, sleep, screenTime, focus vs.)
-    return this.trackingService.saveEntry(req.user.sub, body.type, body.value, body.date);
-  }
-
-  // Geriye dönük uyumluluk (Mobil uygulamadaki mevcut step kodu kırılmasın diye)
-  @Post('steps')
-  async saveSteps(@Request() req: any, @Body() body: { steps: number; date: string }) {
-    return this.trackingService.saveEntry(req.user.sub, 'steps', body.steps, body.date);
+    return this.trackingService.saveEntry(req.user.sub, body);
   }
 
   @Get('stats')
   async getCharacterStats(@Request() req: any, @Query('userId') queryUserId?: string) {
     const userId = queryUserId || req.user.sub;
-    return this.trackingService.getCharacterStats(userId);
+    // Gizli profil kuralı burada da geçerli olsun
+    const profile = await this.trackingService.getUserProfile(userId, userId === req.user.sub);
+    return profile.stats;
   }
 
   @Get('profile')
   async getUserProfile(@Request() req: any, @Query('userId') queryUserId?: string) {
     const userId = queryUserId || req.user.sub;
-    return this.trackingService.getUserProfile(userId);
+    const isOwnProfile = userId === req.user.sub;
+    return this.trackingService.getUserProfile(userId, isOwnProfile);
   }
 
   // Geliştirme/Test amaçlı gün atlatma (Cron Job simülasyonu)
   @Post('simulate-day')
-  async simulateDay(@Body() body: { date?: string }) {
+  async simulateDay(@Request() req: any, @Body() body: { date?: string }) {
+    // Tüm kullanıcıların statlarını yeniden hesaplar; production'da kimse çağıramamalı
+    if (process.env.NODE_ENV === 'production') throw new NotFoundException();
     await this.trackingService.calculateDailyCharacterLevels(body.date);
+    
+    // Test amaçlı: QuestsService'in "bugün görev ürettik mi" ve "görevlerin süresi doldu mu" 
+    // kontrollerini aşmak için tüm mevcut görevlerin assignedAt ve endDate tarihlerini 1 gün eskiye çekiyoruz.
+    const prisma = (this.trackingService as any).prisma;
+    if (prisma) {
+      const quests = await prisma.userQuest.findMany({ where: { userId: req.user.sub } });
+      for (const q of quests) {
+        const newAssigned = new Date(q.assignedAt);
+        newAssigned.setDate(newAssigned.getDate() - 1);
+        
+        let newEnd = null;
+        if (q.endDate) {
+          newEnd = new Date(q.endDate);
+          newEnd.setDate(newEnd.getDate() - 1);
+        }
+
+          await prisma.userQuest.update({
+            where: { id: q.id },
+            data: { 
+              assignedAt: newAssigned,
+              ...(newEnd ? { endDate: newEnd } : {})
+            }
+          });
+        }
+        
+        // Simüle edilen gün için taze görevleri yeni tarihe göre üret!
+        if (body.date) {
+          const virtualDate = new Date(body.date);
+          await this.trackingService['questsService'].generateQuestsForUser(req.user.sub, virtualDate);
+        }
+      }
+
     return { success: true, message: 'Gün atlatıldı ve statüler hesaplandı.' };
   }
 

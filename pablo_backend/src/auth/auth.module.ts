@@ -9,7 +9,7 @@ import { JwtModule } from '@nestjs/jwt';
     UsersModule,
     JwtModule.register({
       global: true,
-      secret: process.env.JWT_SECRET || 'super-secret-key-for-pablo',
+      secret: process.env.JWT_SECRET,
       signOptions: { expiresIn: '7d' }, // Token 7 gün geçerli olsun
     }),
   ],

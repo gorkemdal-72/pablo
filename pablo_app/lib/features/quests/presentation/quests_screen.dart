@@ -11,66 +11,89 @@ class QuestsScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        title: const Text('Görevler', style: TextStyle(fontWeight: FontWeight.bold)),
-        elevation: 0,
-        backgroundColor: Colors.transparent,
-      ),
-      body: questsState.isLoading 
-        ? const Center(child: CircularProgressIndicator())
-        : RefreshIndicator(
-            onRefresh: () => ref.read(questsProvider.notifier).fetchQuests(),
-            child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        appBar: AppBar(
+          title: const Text('Görevler', style: TextStyle(fontWeight: FontWeight.bold)),
+          elevation: 0,
+          backgroundColor: Colors.transparent,
+          bottom: TabBar(
+            labelColor: theme.primaryColor,
+            unselectedLabelColor: Colors.grey,
+            indicatorColor: theme.primaryColor,
+            tabs: const [
+              Tab(text: 'Aktif Görevler'),
+              Tab(text: 'Geçmiş & Tamamlananlar'),
+            ],
+          ),
+        ),
+        body: questsState.isLoading 
+          ? const Center(child: CircularProgressIndicator())
+          : TabBarView(
               children: [
-                Text('Aktif Görevlerim', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: theme.primaryColor)),
-                const SizedBox(height: 16),
-                Builder(
-                  builder: (context) {
-                    final activeQuests = questsState.myQuests.where((q) => q['status'] != 'COMPLETED').toList();
-                    final completedQuests = questsState.myQuests.where((q) => q['status'] == 'COMPLETED').toList();
+                // Aktif Görevler Tab
+                RefreshIndicator(
+                  onRefresh: () => ref.read(questsProvider.notifier).fetchQuests(),
+                  child: Builder(
+                    builder: (context) {
+                      final activeQuests = questsState.myQuests.where((q) => q['status'] != 'COMPLETED').toList();
+                      
+                      if (activeQuests.isEmpty) {
+                        return ListView(
+                          padding: const EdgeInsets.all(32.0),
+                          children: [
+                            const SizedBox(height: 64),
+                            Icon(Icons.assignment_outlined, size: 64, color: Colors.grey.shade400),
+                            const SizedBox(height: 16),
+                            const Center(child: Text('Şu an aktif bir görevin yok.', style: TextStyle(color: Colors.grey, fontSize: 16))),
+                          ],
+                        );
+                      }
 
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (activeQuests.isEmpty && completedQuests.isEmpty)
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(32.0),
-                              child: Column(
-                                children: [
-                                  Icon(Icons.assignment_outlined, size: 64, color: Colors.grey.shade400),
-                                  const SizedBox(height: 16),
-                                  const Text('Şu an aktif bir görevin yok.', style: TextStyle(color: Colors.grey, fontSize: 16)),
-                                ],
-                              ),
-                            ),
-                          ),
+                      return ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                        itemCount: activeQuests.length,
+                        itemBuilder: (context, index) {
+                          return _buildQuestCard(context, ref, theme, activeQuests[index]);
+                        },
+                      );
+                    }
+                  ),
+                ),
+                // Tamamlananlar Tab
+                RefreshIndicator(
+                  onRefresh: () => ref.read(questsProvider.notifier).fetchQuests(),
+                  child: Builder(
+                    builder: (context) {
+                      final completedQuests = questsState.myQuests.where((q) => q['status'] == 'COMPLETED').toList();
+                      
+                      if (completedQuests.isEmpty) {
+                        return ListView(
+                          padding: const EdgeInsets.all(32.0),
+                          children: [
+                            const SizedBox(height: 64),
+                            Icon(Icons.history, size: 64, color: Colors.grey.shade400),
+                            const SizedBox(height: 16),
+                            const Center(child: Text('Henüz tamamlanmış bir görev yok.', style: TextStyle(color: Colors.grey, fontSize: 16))),
+                          ],
+                        );
+                      }
 
-                        if (activeQuests.isNotEmpty) ...[
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
-                            child: Text('Aktif Görevler', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                          ),
-                          ...activeQuests.map((uq) => _buildQuestCard(context, ref, theme, uq)),
-                        ],
-
-                        if (completedQuests.isNotEmpty) ...[
-                          const Padding(
-                            padding: EdgeInsets.only(top: 24.0, bottom: 8.0, left: 4.0, right: 4.0),
-                            child: Text('Tamamlananlar', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.grey)),
-                          ),
-                          ...completedQuests.map((uq) => _buildQuestCard(context, ref, theme, uq)),
-                        ],
-                      ],
-                    );
-                  }
+                      return ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                        itemCount: completedQuests.length,
+                        itemBuilder: (context, index) {
+                          return _buildQuestCard(context, ref, theme, completedQuests[index]);
+                        },
+                      );
+                    }
+                  ),
                 ),
               ],
             ),
-          ),
+      ),
     );
   }
 
@@ -96,6 +119,11 @@ class QuestsScreen extends ConsumerWidget {
       typeColor = Colors.green;
       typeIcon = Icons.remove_red_eye;
     }
+
+    String typeLabel = "Görev";
+    if (quest['type'] == 'DAILY') typeLabel = "Günlük";
+    if (quest['type'] == 'WEEKLY') typeLabel = "Haftalık";
+    if (quest['type'] == 'MONTHLY') typeLabel = "Aylık";
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -132,14 +160,28 @@ class QuestsScreen extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        quest['title'], 
-                        style: TextStyle(
-                          fontSize: 16, 
-                          fontWeight: FontWeight.bold,
-                          decoration: isCompleted ? TextDecoration.lineThrough : null,
-                          color: isCompleted ? Colors.green : (isReady ? Colors.orange : null)
-                        )
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              quest['title'], 
+                              style: TextStyle(
+                                fontSize: 16, 
+                                fontWeight: FontWeight.bold,
+                                decoration: isCompleted ? TextDecoration.lineThrough : null,
+                                color: isCompleted ? Colors.green : (isReady ? Colors.orange : null)
+                              )
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: theme.primaryColor.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(typeLabel, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: theme.primaryColor)),
+                          )
+                        ],
                       ),
                       const SizedBox(height: 4),
                       Text(
@@ -149,6 +191,20 @@ class QuestsScreen extends ConsumerWidget {
                           color: isDark ? Colors.grey.shade400 : Colors.grey.shade700
                         )
                       ),
+                      if (uq['endDate'] != null && !isCompleted)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4.0),
+                          child: Builder(
+                            builder: (context) {
+                              final DateTime date = DateTime.parse(uq['endDate']).toLocal();
+                              final String formattedDate = "${date.day.toString().padLeft(2, '0')}.${date.month.toString().padLeft(2, '0')}.${date.year.toString().substring(2)}";
+                              return Text(
+                                "Bitiş: $formattedDate",
+                                style: const TextStyle(fontSize: 11, color: Colors.redAccent, fontWeight: FontWeight.bold),
+                              );
+                            }
+                          )
+                        )
                     ],
                   ),
                 ),

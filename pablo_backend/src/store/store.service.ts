@@ -27,33 +27,35 @@ export class StoreService {
   }
 
   async buyItem(userId: string, itemId: string) {
-    const item = await this.prisma.storeItem.findUnique({ where: { id: itemId } });
-    if (!item) throw new BadRequestException('Böyle bir eşya bulunamadı.');
+    return this.prisma.$transaction(async (tx) => {
+      const item = await tx.storeItem.findUnique({ where: { id: itemId } });
+      if (!item) throw new BadRequestException('Böyle bir eşya bulunamadı.');
 
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) throw new BadRequestException('Kullanıcı bulunamadı.');
+      const user = await tx.user.findUnique({ where: { id: userId } });
+      if (!user) throw new BadRequestException('Kullanıcı bulunamadı.');
 
-    if (user.coinBalance < item.price) {
-      throw new BadRequestException('Yetersiz PabloCoin bakiyesi! Görev yaparak kazanabilirsin.');
-    }
+      if (user.coinBalance < item.price) {
+        throw new BadRequestException('Yetersiz PabloCoin bakiyesi! Görev yaparak kazanabilirsin.');
+      }
 
-    const existing = await this.prisma.userInventory.findUnique({
-      where: { userId_itemId: { userId, itemId } }
-    });
-    if (existing) {
-      throw new BadRequestException('Bu eşyayı zaten satın aldınız!');
-    }
+      const existing = await tx.userInventory.findUnique({
+        where: { userId_itemId: { userId, itemId } }
+      });
+      if (existing) {
+        throw new BadRequestException('Bu eşyayı zaten satın aldınız!');
+      }
 
-    // Parayı düşür
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { coinBalance: { decrement: item.price } }
-    });
+      // Parayı düşür
+      await tx.user.update({
+        where: { id: userId },
+        data: { coinBalance: { decrement: item.price } }
+      });
 
-    // Envantere ekle
-    return this.prisma.userInventory.create({
-      data: { userId, itemId, isEquipped: false },
-      include: { item: true }
+      // Envantere ekle
+      return tx.userInventory.create({
+        data: { userId, itemId, isEquipped: false },
+        include: { item: true }
+      });
     });
   }
 

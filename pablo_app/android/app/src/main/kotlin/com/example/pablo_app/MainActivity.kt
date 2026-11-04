@@ -1,5 +1,6 @@
 package com.example.pablo_app
 
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 
-class MainActivity : FlutterActivity()
+// health paketi Health Connect izin ekranı için FlutterFragmentActivity ister
+class MainActivity : FlutterFragmentActivity()
