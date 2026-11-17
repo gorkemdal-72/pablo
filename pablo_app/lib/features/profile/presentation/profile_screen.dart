@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
 import '../../store/providers/store_provider.dart';
 import 'settings_screen.dart';
+import '../../character/presentation/pablo_avatar.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   // null ise kullanıcının kendi profili
@@ -22,6 +23,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   List _personalBests = [];
   List _inventory = [];
   String? _privateMessage;
+  Map? _mood;
 
   bool get _isOwn => widget.userId == null;
 
@@ -44,6 +46,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           _badges = res.data['badges'] ?? [];
           _personalBests = res.data['personalBests'] ?? [];
           _inventory = res.data['inventory'] ?? [];
+          _mood = res.data['mood'];
           _isLoading = false;
         });
       }
@@ -62,13 +65,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       orElse: () => {'level': 1}
     );
     return stat['level'] ?? 1;
-  }
-
-  String get _characterAsset {
-    final legsLvl = _getLevel('legs');
-    if (legsLvl < 2) return 'assets/images/char_lvl_1.jpg';
-    if (legsLvl == 2) return 'assets/images/char_lvl_2.jpg';
-    return 'assets/images/char_lvl_3.jpg';
   }
 
   @override
@@ -155,11 +151,17 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   if (_isOwn)
                     Text('${storeState.totalXp.toInt()} Toplam XP', style: TextStyle(color: Colors.grey.shade600)),
                   const SizedBox(height: 16),
-                  Image.asset(
-                    _characterAsset,
-                    height: 120,
-                    fit: BoxFit.contain,
+                  PabloAvatar(
+                    legsLevel: _getLevel('legs'),
+                    mood: _mood?['code'],
+                    equippedItems: _inventory.where((i) => i['isEquipped'] == true).toList(),
                   ),
+                  if (_mood != null)
+                    Text(
+                      _mood!['message'],
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey.shade600),
+                    ),
                 ],
               ),
             ),

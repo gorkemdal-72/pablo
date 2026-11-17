@@ -8,6 +8,8 @@ import '../../auth/providers/auth_provider.dart';
 import '../../store/providers/store_provider.dart';
 import '../../quests/providers/quests_provider.dart';
 import '../../store/presentation/store_screen.dart';
+import '../../character/presentation/pablo_avatar.dart';
+import '../../focus/presentation/focus_timer_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({Key? key}) : super(key: key);
@@ -30,6 +32,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
   bool _isSyncing = false;
   // Uyku telefondan geldiyse elle giriş gizlenir
   bool _sleepFromSensor = false;
+  // Sunucunun hesapladığı ruh hali: {code, message}
+  Map? _mood;
 
   // "Gün Atlat" sadece debug sürümünde var, release'de offset hep 0
   int _virtualDaysOffset = 0;
@@ -99,7 +103,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
       // initState sırasında (widget tree build olurken) provider state'ini doğrudan değiştirmek hataya yol açar, bu yüzden Future.microtask kullanıyoruz.
       Future.microtask(() => ref.read(storeProvider.notifier).fetchStoreData());
       
-      await _fetchCharacterStats();
       await _fetchTodayEntries();
     } catch (e) {
       print("Init Data genel hatası: \$e");
@@ -137,6 +140,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
     } catch (e) {
       print("Bugünün verileri alınamadı: $e");
     }
+    // Ruh hali ve statlar bugünkü veriye bağlı, birlikte yenilenir
+    await _fetchCharacterStats();
   }
 
   // Başarılıysa null, değilse kullanıcıya gösterilecek hata mesajını döndürür
@@ -162,7 +167,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
 
   Future<void> _fetchCharacterStats() async {
     try {
-      final response = await ApiClient.dio.get('/tracking/profile');
+      final response = await ApiClient.dio.get('/tracking/profile', queryParameters: {'date': _dayStr});
       final profile = response.data;
       final stats = profile['stats'] as List;
       
@@ -177,6 +182,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
           _energyLevel = getLevel('energy');
           _eyesLevel = getLevel('eyes');
           _brainLevel = getLevel('brain');
+          _mood = profile['mood'];
         });
       }
     } catch (e) {
@@ -204,7 +210,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
             onPressed: () async {
               final val = num.tryParse(controller.text.replaceAll(',', '.')) ?? 0;
               if (val > 0) {
-                final error = await _syncEntryToBackend(type, val);
+                // Odak elle girişi, sayacın kaydettiği süreyi silmesin diye günün toplamına eklenir
+                final error = await _syncEntryToBackend(type, type == 'focus' ? _todayFocus + val : val);
                 if (!context.mounted) return;
                 if (error != null) {
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
@@ -245,10 +252,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
               ),
             ListTile(
               leading: const Icon(Icons.timer, color: Colors.orange),
-              title: const Text('Odaklanma Süresi Ekle'),
+              title: const Text('Odak Sayacı Başlat'),
               onTap: () {
                 Navigator.pop(context);
-                _showManualEntryDialog('Odaklanma Süresi', 'Kaç dakika çalıştın?', 'dk', 'focus');
+                _openFocusTimer();
+              },
+            ),
+            // Telefonsuz çalışma (kütüphane vb.) için; sayaçla birlikte günün toplamına eklenir
+            ListTile(
+              leading: const Icon(Icons.edit_note, color: Colors.orange),
+              title: const Text('Odak Süresi Ekle (elle)'),
+              onTap: () {
+                Navigator.pop(context);
+                _showManualEntryDialog('Odak Süresi', 'Kaç dakika eklensin?', 'dk', 'focus');
               },
             ),
             if (!_sleepFromSensor)
@@ -275,10 +291,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
     );
   }
 
-  String get _characterAsset {
-    if (_legsLevel < 2) return 'assets/images/char_lvl_1.jpg';
-    if (_legsLevel == 2) return 'assets/images/char_lvl_2.jpg';
-    return 'assets/images/char_lvl_3.jpg';
+  Future<void> _openFocusTimer() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const FocusTimerScreen()));
+    await _fetchTodayEntries();
+    ref.read(storeProvider.notifier).fetchStoreData();
+    ref.read(questsProvider.notifier).fetchQuests();
   }
 
   Widget _buildStatBadge(IconData icon, String label, int level, Color color) {
@@ -295,18 +312,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
     );
   }
 
-  Widget _buildEquippedItems(WidgetRef ref) {
-    final inventory = ref.watch(storeProvider).inventory;
-    final equipped = inventory.where((i) => i['isEquipped'] == true).toList();
-    if (equipped.isEmpty) return const SizedBox();
-    
+  // Şapka/gözlük karakterin üstünde çiziliyor; görseli olmayanlar (unvanlar) etiket olarak kalır
+  Widget _buildEquippedTitles(List equipped) {
+    final titles = equipped.where((e) => e['item']['assetUrl'] == null).toList();
+    if (titles.isEmpty) return const SizedBox();
+
     return Column(
       children: [
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           alignment: WrapAlignment.center,
-          children: equipped.map((e) {
+          children: titles.map((e) {
             final item = e['item'];
             return Chip(
               label: Text(item['name'], style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
@@ -365,6 +382,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
+    final equipped = ref.watch(storeProvider).inventory.where((i) => i['isEquipped'] == true).toList();
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Pablo'),
@@ -421,13 +440,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
                       style: TextStyle(fontSize: 14, color: Colors.grey.shade600, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 12),
-                    Image.asset(
-                      _characterAsset,
-                      height: 120,
-                      fit: BoxFit.contain,
+                    PabloAvatar(
+                      legsLevel: _legsLevel,
+                      mood: _mood?['code'],
+                      equippedItems: equipped,
+                      size: 120,
                     ),
+                    if (_mood != null)
+                      Text(
+                        _mood!['message'],
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey.shade700),
+                      ),
                     // Kuşanılan Eşyalar
-                    _buildEquippedItems(ref),
+                    _buildEquippedTitles(equipped),
                     
                     const Divider(height: 32),
                     Row(
@@ -469,7 +495,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
                         children: [
                           Expanded(child: _buildTrackerCard('Adım', _todaySteps, 10000, 'adım', Colors.greenAccent)),
                           const SizedBox(width: 16),
-                          Expanded(child: _buildTrackerCard('Odak', _todayFocus, 120, 'dk', Colors.orangeAccent)),
+                          Expanded(child: _buildTrackerCard('Odak', _todayFocus, 120, 'dk', Colors.orangeAccent, onTap: _openFocusTimer)),
                         ],
                       ),
                     ),
@@ -493,7 +519,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
     );
   }
 
-  Widget _buildTrackerCard(String title, num value, num target, String unit, Color color, {bool isReverse = false}) {
+  Widget _buildTrackerCard(String title, num value, num target, String unit, Color color, {bool isReverse = false, VoidCallback? onTap}) {
     double progress;
     if (target > 0) {
       if (isReverse) {
@@ -507,7 +533,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
       progress = 0;
     }
 
-    return Container(
+    final card = Container(
       padding: const EdgeInsets.all(8), // Reduced from 12
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
@@ -549,5 +575,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
         ],
       ),
     );
+    if (onTap == null) return card;
+    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(20), child: card);
   }
 }

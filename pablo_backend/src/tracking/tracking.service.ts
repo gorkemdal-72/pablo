@@ -5,6 +5,7 @@ import { QuestsService } from '../quests/quests.service';
 import { AchievementsService } from './achievements.service';
 import { SaveEntryDto } from './dto/save-entry.dto';
 import { addXp, calculateXp } from './xp';
+import { computeMood } from './mood';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -18,6 +19,11 @@ const SENSOR_ONLY = ['steps', 'screenTime'];
 function parseDay(dateStr: string): Date {
   const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
   return new Date(y, m - 1, d);
+}
+
+// Date -> "YYYY-MM-DD" (sunucu saatinde)
+function toDayStr(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 @Injectable()
@@ -88,7 +94,8 @@ export class TrackingService {
     });
   }
 
-  async getUserProfile(userId: string, isOwnProfile: boolean = true) {
+  // dateStr: debug'daki "Gün Atlat" için ruh halinin hangi güne bakacağı
+  async getUserProfile(userId: string, isOwnProfile: boolean = true, dateStr?: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, username: true, email: true, createdAt: true, isPrivate: true, level: true }
@@ -120,14 +127,64 @@ export class TrackingService {
 
     // Başkasının profili ise email'i gizle
     const safeUser = isOwnProfile ? user : { id: user.id, username: user.username, level: user.level, createdAt: user.createdAt, isPrivate: user.isPrivate };
-    
+
+    const todayEntries = await this.getTodayEntries(userId, dateStr);
+    const mood = computeMood(Object.fromEntries(todayEntries.map(e => [e.type, e.value])), new Date().getHours());
+
     return {
       user: safeUser,
       stats,
       badges,
       personalBests,
-      inventory
+      inventory,
+      mood
     };
+  }
+
+  // ================= ODAK SEANSLARI =================
+  // Süreyi istemci değil sunucu ölçer: başlangıç zamanı sunucuda tutulur
+
+  async startFocus(userId: string, plannedMinutes: number) {
+    // Yarım kalmış eski seans varsa süre vermeden kapat
+    await this.prisma.focusSession.updateMany({
+      where: { userId, finishedAt: null },
+      data: { finishedAt: new Date(), minutes: 0 },
+    });
+    return this.prisma.focusSession.create({ data: { userId, plannedMinutes } });
+  }
+
+  async getActiveFocus(userId: string) {
+    return this.prisma.focusSession.findFirst({ where: { userId, finishedAt: null } });
+  }
+
+  async finishFocus(userId: string, sessionId: string) {
+    const session = await this.prisma.focusSession.findFirst({
+      where: { id: sessionId, userId, finishedAt: null },
+    });
+    if (!session) throw new BadRequestException('Aktif odak seansı bulunamadı.');
+
+    const now = new Date();
+    // Bitirmeyi unutan kullanıcı planladığından fazla süre kazanmasın
+    const minutes = Math.min(session.plannedMinutes, Math.floor((now.getTime() - session.startedAt.getTime()) / 60000));
+
+    // finishedAt şartı: çift tıklamada süre iki kez eklenmesin
+    const { count } = await this.prisma.focusSession.updateMany({
+      where: { id: sessionId, finishedAt: null },
+      data: { finishedAt: now, minutes },
+    });
+    if (count === 0) throw new BadRequestException('Aktif odak seansı bulunamadı.');
+
+    if (minutes > 0) {
+      const day = toDayStr(session.startedAt);
+      const existing = await this.prisma.trackingEntry.findUnique({
+        where: { userId_type_date: { userId, type: 'focus', date: parseDay(day) } },
+      });
+      const total = Math.min(MAX_VALUE.focus, (existing?.value ?? 0) + minutes);
+      // Gün içinde elle giriş de yapıldıysa kayıt "manual" kalır
+      const source = existing?.source === 'manual' ? 'manual' : 'timer';
+      await this.saveEntry(userId, { type: 'focus', value: total, date: day, source });
+    }
+    return { minutes };
   }
 
   async getTodayEntries(userId: string, dateStr?: string) {

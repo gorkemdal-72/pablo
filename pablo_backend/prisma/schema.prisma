@@ -40,6 +40,21 @@ model User {
   // Başarımlar (Badges) ve Rekorlar
   badges           UserBadge[]
   personalBests    PersonalBest[]
+
+  focusSessions    FocusSession[]
+}
+
+// Odak sayacı seansları: süre sunucunun saatiyle ölçülür
+model FocusSession {
+  id             String    @id @default(uuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plannedMinutes Int
+  startedAt      DateTime  @default(now())
+  finishedAt     DateTime? // null ise seans devam ediyor
+  minutes        Int?      // sunucunun hesapladığı, kayda eklenen süre
+
+  @@index([userId, finishedAt])
 }
 
 // Karakterin bacak, zeka gibi statülerini tutar
@@ -63,7 +78,7 @@ model TrackingEntry {
   type           String   // Örn: 'steps', 'water'
   value          Float
   date           DateTime // Günün 00:00'a yuvarlanmış tarihi (Sadece gün bazlı takip için)
-  source         String   @default("manual") // sensor, manual
+  source         String   @default("manual") // sensor, manual, timer (sadece sunucu yazar)
   createdAt      DateTime @default(now())
 
   @@unique([userId, type, date]) // Bir kullanıcının bir günde sadece 1 adet "adım" toplam verisi olabilir

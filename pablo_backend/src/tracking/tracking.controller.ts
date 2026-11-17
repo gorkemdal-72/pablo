@@ -1,6 +1,7 @@
-import { Controller, Post, Get, Body, UseGuards, Request, Query, NotFoundException } from '@nestjs/common';
+import { Controller, Post, Get, Body, UseGuards, Request, Query, NotFoundException, Param } from '@nestjs/common';
 import { TrackingService } from './tracking.service';
 import { SaveEntryDto } from './dto/save-entry.dto';
+import { StartFocusDto } from './dto/start-focus.dto';
 import { AuthGuard } from '../auth/auth.guard';
 
 @UseGuards(AuthGuard) // Bu endpointleri sadece giriş yapmış kullanıcılar (JWT Token) çağırabilir
@@ -24,10 +25,25 @@ export class TrackingController {
   }
 
   @Get('profile')
-  async getUserProfile(@Request() req: any, @Query('userId') queryUserId?: string) {
+  async getUserProfile(@Request() req: any, @Query('userId') queryUserId?: string, @Query('date') date?: string) {
     const userId = queryUserId || req.user.sub;
     const isOwnProfile = userId === req.user.sub;
-    return this.trackingService.getUserProfile(userId, isOwnProfile);
+    return this.trackingService.getUserProfile(userId, isOwnProfile, date);
+  }
+
+  @Post('focus/start')
+  async startFocus(@Request() req: any, @Body() body: StartFocusDto) {
+    return this.trackingService.startFocus(req.user.sub, body.plannedMinutes);
+  }
+
+  @Get('focus/active')
+  async getActiveFocus(@Request() req: any) {
+    return this.trackingService.getActiveFocus(req.user.sub);
+  }
+
+  @Post('focus/:id/finish')
+  async finishFocus(@Request() req: any, @Param('id') sessionId: string) {
+    return this.trackingService.finishFocus(req.user.sub, sessionId);
   }
 
   // Geliştirme/Test amaçlı gün atlatma (Cron Job simülasyonu)
