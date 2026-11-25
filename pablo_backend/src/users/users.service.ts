@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, User } from '@prisma/client';
 
@@ -33,6 +33,9 @@ export class UsersService {
         createdAt: true,
         updatedAt: true,
       },
+    }).catch((e) => {
+      if (e.code === 'P2002') throw new BadRequestException('Bu kullanıcı adı veya e-posta zaten kullanılıyor.');
+      throw e;
     });
   }
 }

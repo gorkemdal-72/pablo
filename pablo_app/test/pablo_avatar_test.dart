@@ -9,7 +9,7 @@ void main() {
     final items = <List>[[], item('crown'), item('pirate'), item('bandana'), item('nerd'), item('matrix'), [{'item': {'assetUrl': null}}]];
 
     for (final lvl in [0, 1, 2, 3, 5]) {
-      for (final mood in ['happy', 'neutral', 'tired', 'strained', 'bored', 'unknown', null]) {
+      for (final mood in ['happy', 'neutral', 'tired', 'strained', 'bored', 'sick', 'unknown', null]) {
         for (final equipped in items) {
           await tester.pumpWidget(MaterialApp(
             home: PabloAvatar(legsLevel: lvl, mood: mood, equippedItems: equipped),

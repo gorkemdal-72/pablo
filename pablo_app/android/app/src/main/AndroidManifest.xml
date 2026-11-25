@@ -4,6 +4,11 @@
     <!-- Health Connect veya Google Fit üzerinden adım okuma -->
     <uses-permission android:name="android.permission.health.READ_STEPS"/>
     <uses-permission android:name="android.permission.health.READ_SLEEP"/>
+    <!-- Egzersiz takibi; eklenti antrenmanla birlikte mesafe ve kaloriyi de okuyor -->
+    <uses-permission android:name="android.permission.health.READ_EXERCISE"/>
+    <uses-permission android:name="android.permission.health.READ_DISTANCE"/>
+    <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED"/>
+    <uses-permission android:name="android.permission.health.READ_HYDRATION"/>
     <!-- Ekran süresi ölçümü için izin -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
 

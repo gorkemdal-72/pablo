@@ -6,25 +6,10 @@ import { AchievementsService } from './achievements.service';
 import { SaveEntryDto } from './dto/save-entry.dto';
 import { addXp, calculateXp } from './xp';
 import { computeMood } from './mood';
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-// Gerçekçi üst sınırlar (adım/gün, dk, saat, saat)
-const MAX_VALUE: Record<string, number> = { steps: 60000, focus: 480, sleep: 14, screenTime: 24 };
-
-// Bunlar liderlik tablosunu etkilediği için elle girilemez
-const SENSOR_ONLY = ['steps', 'screenTime'];
-
-// "YYYY-MM-DD..." -> o takvim gününün 00:00'ı (sunucu saatinde, diğer sorgularla aynı)
-function parseDay(dateStr: string): Date {
-  const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
-  return new Date(y, m - 1, d);
-}
-
-// Date -> "YYYY-MM-DD" (sunucu saatinde)
-function toDayStr(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+import { addDays, DAY_MS, parseDay, startOfDay, toDayStr, virtualNow } from './days';
+import { DIFFICULTY_RULES, isSick, resolveDifficulty } from './difficulty';
+import { loadTrackerStates } from './goals';
+import { statLevel, TRACKERS } from './trackers';
 
 @Injectable()
 export class TrackingService {
@@ -37,16 +22,17 @@ export class TrackingService {
   ) {}
 
   async saveEntry(userId: string, { type, value, date: dateStr, source }: SaveEntryDto) {
-    if (value > MAX_VALUE[type]) {
-      throw new BadRequestException(`${type} için en fazla ${MAX_VALUE[type]} girilebilir.`);
+    const { maxValue, sensorOnly, label } = TRACKERS[type];
+    if (value > maxValue) {
+      throw new BadRequestException(`${label} için en fazla ${maxValue} girilebilir.`);
     }
 
     const date = parseDay(dateStr);
 
     // Geliştirmede "Gün Atlat" ve emülatörde elle giriş çalışsın diye bu kurallar sadece production'da
     if (process.env.NODE_ENV === 'production') {
-      if (SENSOR_ONLY.includes(type) && source !== 'sensor') {
-        throw new BadRequestException('Adım ve ekran süresi sadece telefon sensöründen alınabilir.');
+      if (sensorOnly && source !== 'sensor') {
+        throw new BadRequestException(`${label} sadece telefon sensöründen alınabilir.`);
       }
       // shortcut: kullanıcının saat dilimi bilinmiyor, -2/+1 gün tolerans; User'a timezone eklenince daralt
       const today = new Date();
@@ -83,7 +69,7 @@ export class TrackingService {
     if (xpDiff !== 0) await addXp(this.prisma, userId, xpDiff);
 
     // 5. Görevleri (Quests) otomatik kontrol et ve tamamlananları bitir
-    await this.questsService.evaluateActiveQuests(userId, new Date(date));
+    await this.questsService.evaluateActiveQuests(userId);
 
     return entry;
   }
@@ -96,11 +82,15 @@ export class TrackingService {
 
   // dateStr: debug'daki "Gün Atlat" için ruh halinin hangi güne bakacağı
   async getUserProfile(userId: string, isOwnProfile: boolean = true, dateStr?: string) {
-    const user = await this.prisma.user.findUnique({
+    const found = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, username: true, email: true, createdAt: true, isPrivate: true, level: true }
+      select: {
+        id: true, username: true, email: true, createdAt: true, isPrivate: true, level: true,
+        difficulty: true, difficultySince: true, nextDifficulty: true, nextDifficultyFrom: true
+      }
     });
-    if (!user) throw new NotFoundException('Kullanıcı bulunamadı.');
+    if (!found) throw new NotFoundException('Kullanıcı bulunamadı.');
+    const { difficulty, difficultySince, nextDifficulty, nextDifficultyFrom, ...user } = found;
 
     // Başkasının gizli profiline erişim kısıtlaması
     if (!isOwnProfile && user.isPrivate) {
@@ -129,7 +119,15 @@ export class TrackingService {
     const safeUser = isOwnProfile ? user : { id: user.id, username: user.username, level: user.level, createdAt: user.createdAt, isPrivate: user.isPrivate };
 
     const todayEntries = await this.getTodayEntries(userId, dateStr);
-    const mood = computeMood(Object.fromEntries(todayEntries.map(e => [e.type, e.value])), new Date().getHours());
+    const now = virtualNow(dateStr);
+    const active = resolveDifficulty({ difficulty, difficultySince, nextDifficulty, nextDifficultyFrom }, now);
+    const states = await loadTrackerStates(this.prisma, userId, now, active.mode);
+    const enabled = states.filter(s => s.isEnabled).map(s => s.type);
+    const mood = computeMood(
+      Object.fromEntries(todayEntries.filter(e => enabled.includes(e.type)).map(e => [e.type, e.value])),
+      now.getHours(),
+      { sick: isSick(active, states, now), tracksSteps: enabled.includes('steps') },
+    );
 
     return {
       user: safeUser,
@@ -179,7 +177,7 @@ export class TrackingService {
       const existing = await this.prisma.trackingEntry.findUnique({
         where: { userId_type_date: { userId, type: 'focus', date: parseDay(day) } },
       });
-      const total = Math.min(MAX_VALUE.focus, (existing?.value ?? 0) + minutes);
+      const total = Math.min(TRACKERS.focus.maxValue, (existing?.value ?? 0) + minutes);
       // Gün içinde elle giriş de yapıldıysa kayıt "manual" kalır
       const source = existing?.source === 'manual' ? 'manual' : 'timer';
       await this.saveEntry(userId, { type: 'focus', value: total, date: day, source });
@@ -210,118 +208,55 @@ export class TrackingService {
     this.logger.debug('Karakter statü güncellemesi başladı...');
     
     const users = await this.prisma.user.findMany();
-
-    const trackTypes = [
-      { trackingType: 'steps', statType: 'legs' },
-      { trackingType: 'sleep', statType: 'energy' },
-      { trackingType: 'screenTime', statType: 'eyes' },
-      { trackingType: 'focus', statType: 'brain' },
-    ];
+    // Bugün yeni başladı, veri yok: tamamlanmış son 7 güne bakılır
+    const today = startOfDay(currentDate ? new Date(currentDate) : new Date());
+    const sevenDaysAgo = addDays(today, -7);
 
     for (const user of users) {
-      let today = new Date();
-      if (currentDate) {
-        today = new Date(currentDate);
-      }
-      
-      const sevenDaysAgo = new Date(today);
-      sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+      const { mode } = resolveDifficulty(user, today);
+      const states = await loadTrackerStates(this.prisma, user.id, today, mode);
+      const enabled = states.filter(s => s.isEnabled); // Kapalı takibin statı donar
 
-      for (const t of trackTypes) {
-        const entries = await this.prisma.trackingEntry.findMany({
-          where: {
-            userId: user.id,
-            type: t.trackingType,
-            date: { 
-              gte: sevenDaysAgo,
-              lte: today
-            }
-          }
+      // Kullanıcının kayıt olduğu günden bugüne geçen gün sayısı (en fazla 7)
+      const daysSinceRegistration = Math.round((today.getTime() - startOfDay(user.createdAt).getTime()) / DAY_MS);
+
+      for (const { type } of enabled) {
+        const { statType, lowerIsBetter } = TRACKERS[type];
+        const { _sum, _count } = await this.prisma.trackingEntry.aggregate({
+          where: { userId: user.id, type, date: { gte: sevenDaysAgo, lt: today } },
+          _sum: { value: true },
+          _count: true,
         });
 
-        // Kullanıcının kayıt olduğu tarihten bugüne geçen gün sayısı (en fazla 7)
-        const msSinceRegistration = today.getTime() - user.createdAt.getTime();
-        const daysSinceRegistration = Math.max(1, Math.ceil(msSinceRegistration / (1000 * 60 * 60 * 24)));
-        const divisor = Math.min(7, daysSinceRegistration);
+        // Verisiz gün 0 sayılır; az olanın iyi olduğu türde bu ödül olurdu, orada sadece verili günlere bölünür.
+        // Yeni kullanıcının kayıttan önceki günleri de gelebilir, bölen veri sayısından az olamaz.
+        const divisor = Math.min(7, Math.max(1, daysSinceRegistration, _count));
+        const avg = (_sum.value ?? 0) / (lowerIsBetter ? Math.max(1, _count) : divisor);
+        const targetLevel = lowerIsBetter && _count === 0 ? 1 : statLevel(type, avg);
 
-        // Ortalama hesapla (Kayıt olalı 7 günden az olduysa geçen gün sayısına böl, yoksa 7'ye böl)
-        const totalValue = entries.reduce((sum, entry) => sum + entry.value, 0);
-        const avg = totalValue / divisor;
-
-        // Karakter Seviye (Level) Hedef Algoritması (5 Seviye)
-        let targetLevel = 1;
-        
-        if (t.trackingType === 'steps') {
-          if (avg >= 12000) targetLevel = 5;
-          else if (avg >= 9000) targetLevel = 4;
-          else if (avg >= 6000) targetLevel = 3;
-          else if (avg >= 3000) targetLevel = 2;
-          else targetLevel = 1;
-        } else if (t.trackingType === 'sleep') {
-          // Saat cinsinden uyku
-          if (avg >= 8) targetLevel = 5;
-          else if (avg >= 7) targetLevel = 4;
-          else if (avg >= 6) targetLevel = 3;
-          else if (avg >= 5) targetLevel = 2;
-          else targetLevel = 1;
-        } else if (t.trackingType === 'screenTime') {
-          // Ekran süresi ters orantılı (Saat cinsinden). 
-          if (entries.length === 0) targetLevel = 1; 
-          else if (avg <= 2) targetLevel = 5;
-          else if (avg <= 4) targetLevel = 4;
-          else if (avg <= 6) targetLevel = 3;
-          else if (avg <= 8) targetLevel = 2;
-          else targetLevel = 1;
-        } else if (t.trackingType === 'focus') {
-          // Dakika cinsinden odaklanma (ders/iş)
-          if (avg >= 120) targetLevel = 5;
-          else if (avg >= 90) targetLevel = 4;
-          else if (avg >= 60) targetLevel = 3;
-          else if (avg >= 30) targetLevel = 2;
-          else targetLevel = 1;
-        }
-
-        // Kullanıcının şu anki seviyesini al
         const currentStat = await this.prisma.characterStat.findUnique({
-          where: { userId_statType: { userId: user.id, statType: t.statType } }
+          where: { userId_statType: { userId: user.id, statType } }
         });
 
+        // Seviye atlama: günde en fazla 1. Düşme: zorluk moduna göre (Kolay'da hiç düşmez).
         let newLevel = targetLevel;
         if (currentStat) {
-          const currentLevel = currentStat.level;
-          // Seviye atlama (Level Up): Günde en fazla 1 seviye atlayabilsin ki birden 5 olmasın
-          // Seviye düşme (Level Down): Düşüşü yumuşat, her gün en fazla 1 seviye ceza kes (FOMO).
-          if (targetLevel > currentLevel) {
-            newLevel = currentLevel + 1; 
-          } else if (targetLevel < currentLevel) {
-            newLevel = currentLevel - 1; 
-          } else {
-            newLevel = currentLevel;
-          }
+          const lowest = currentStat.level - DIFFICULTY_RULES[mode].maxDrop;
+          newLevel = Math.max(lowest, Math.min(currentStat.level + 1, targetLevel));
         }
 
         // Statüyü veritabanında güncelle
         await this.prisma.characterStat.upsert({
-          where: {
-            userId_statType: { userId: user.id, statType: t.statType }
-          },
-          update: {
-            rollingAvg7d: avg,
-            level: newLevel,
-          },
-          create: {
-            userId: user.id,
-            statType: t.statType,
-            rollingAvg7d: avg,
-            level: newLevel,
-          }
+          where: { userId_statType: { userId: user.id, statType } },
+          update: { rollingAvg7d: avg, level: newLevel },
+          create: { userId: user.id, statType, rollingAvg7d: avg, level: newLevel },
         });
       }
 
       // Kullanıcının başarımlarını (Badges) ve rekorlarını değerlendir
-      await this.achievementsService.evaluateUserAchievements(user.id);
+      await this.achievementsService.evaluateUserAchievements(user.id, enabled.map(s => TRACKERS[s.type].statType));
     }
-    
+
     this.logger.debug('Karakter statü güncellemesi bitti.');
   }
 }

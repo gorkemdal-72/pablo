@@ -4,6 +4,7 @@ import '../../../core/network/api_client.dart';
 import '../../store/providers/store_provider.dart';
 import 'settings_screen.dart';
 import '../../character/presentation/pablo_avatar.dart';
+import '../../trackers/tracker_info.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   // null ise kullanıcının kendi profili
@@ -170,13 +171,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             // Stats Grid
             const Text('Karakter Statları', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
             const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            Wrap(
+              alignment: WrapAlignment.spaceEvenly,
+              spacing: 16,
+              runSpacing: 16,
               children: [
-                _buildStatBadge(Icons.directions_walk, 'Bacak', _getLevel('legs'), Colors.teal),
-                _buildStatBadge(Icons.bedtime, 'Enerji', _getLevel('energy'), Colors.blue),
-                _buildStatBadge(Icons.remove_red_eye, 'Göz', _getLevel('eyes'), Colors.green),
-                _buildStatBadge(Icons.psychology, 'Beyin', _getLevel('brain'), Colors.orange),
+                // Dört temel stat hep görünür, diğerleri açıldıysa
+                for (final info in trackerInfos.values)
+                  if (['legs', 'energy', 'eyes', 'brain'].contains(info.statType) ||
+                      _stats.any((s) => s['statType'] == info.statType))
+                    _buildStatBadge(info.icon, info.statLabel, _getLevel(info.statType), info.color),
               ],
             ),
             const SizedBox(height: 32),

@@ -1,73 +1,33 @@
 import { Injectable } from '@nestjs/common';
-import { CharacterStat, TrackingEntry, Quest, QuestType, StatType } from '@prisma/client';
-import { IQuestGenerator } from './quest-generator.interface';
+import { QuestType } from '@prisma/client';
+import { addDays, toDayStr } from '../../tracking/days';
+import { isMet, roundGoal, TRACKERS } from '../../tracking/trackers';
+import { IQuestGenerator, QuestContext, QuestDraft, trackerQuest } from './quest-generator.interface';
 
+const DAILY_COUNT = 3;
+
+// En çok ihmal edilen takiplerden 3 günlük görev. Son 3 gündür tutmayan takipte görev kolaylaşır (RECOVERY).
 @Injectable()
 export class DailyQuestGenerator implements IQuestGenerator {
-  generate(userStats: CharacterStat[], recentEntries: TrackingEntry[]): Partial<Quest>[] {
-    const quests: Partial<Quest>[] = [];
+  generate(ctx: QuestContext): QuestDraft[] {
+    return ctx.trackers.slice(0, DAILY_COUNT).map(tracker => {
+      const { type, goal, days } = tracker;
+      const { questTitle, questText, lowerIsBetter } = TRACKERS[type];
 
-    // Helper to get stat level, defaults to 1
-    const getStatLevel = (type: string) => {
-      const stat = userStats.find(s => s.statType === type);
-      return stat ? stat.level : 1;
-    };
-
-    // 1. LEGS (Bacak)
-    const legsLevel = getStatLevel('legs');
-    let stepsTarget = 3000;
-    if (legsLevel === 2) stepsTarget = 5000;
-    else if (legsLevel === 3) stepsTarget = 7500;
-    else if (legsLevel === 4) stepsTarget = 10000;
-    else if (legsLevel === 5) stepsTarget = 12000;
-
-    quests.push({
-      title: 'Günlük Yürüyüş',
-      description: `Bacak seviyene (Lv. ${legsLevel}) uygun olarak bugün ${stepsTarget} adım at.`,
-      type: QuestType.DAILY,
-      statType: StatType.LEGS,
-      difficulty: legsLevel,
-      targetValue: stepsTarget,
-      coinReward: legsLevel * 10,
-      xpReward: legsLevel * 50,
+      const struggling = days.size > 0 && [1, 2, 3].every(n => !isMet(type, days.get(toDayStr(addDays(ctx.now, -n))), goal));
+      if (struggling) {
+        const target = roundGoal(type, goal * (lowerIsBetter ? 1.3 : 0.7));
+        return trackerQuest(ctx, tracker, {
+          title: `Toparlanma: ${questTitle}`,
+          description: `Son günlerde zorlandık, küçük bir adımla dönelim: bugün ${questText(target)}.`,
+          type: QuestType.RECOVERY, targetValue: target, coin: 10, xp: 50,
+        });
+      }
+      return trackerQuest(ctx, tracker, {
+        title: questTitle,
+        description: `Bugünkü hedefin: ${questText(goal)}.`,
+        type: QuestType.DAILY, targetValue: goal, coin: 10, xp: 50,
+      });
     });
-
-    // 2. BRAIN (Beyin)
-    const brainLevel = getStatLevel('brain');
-    let focusTarget = 30; // dk
-    if (brainLevel === 2) focusTarget = 45;
-    else if (brainLevel === 3) focusTarget = 60;
-    else if (brainLevel === 4) focusTarget = 90;
-    else if (brainLevel === 5) focusTarget = 120;
-
-    quests.push({
-      title: 'Odaklanma Zamanı',
-      description: `Zihnini dinç tutmak için bugün ${focusTarget} dakika odaklan (çalış/oku).`,
-      type: QuestType.DAILY,
-      statType: StatType.BRAIN,
-      difficulty: brainLevel,
-      targetValue: focusTarget,
-      coinReward: brainLevel * 10,
-      xpReward: brainLevel * 50,
-    });
-
-    // 3. ENERGY (Uyku)
-    const energyLevel = getStatLevel('energy');
-    let sleepTarget = 6;
-    if (energyLevel >= 3) sleepTarget = 7;
-    if (energyLevel === 5) sleepTarget = 8;
-
-    quests.push({
-      title: 'Güç Toplama',
-      description: `Enerjini korumak için en az ${sleepTarget} saat uyu.`,
-      type: QuestType.DAILY,
-      statType: StatType.ENERGY,
-      difficulty: energyLevel,
-      targetValue: sleepTarget,
-      coinReward: energyLevel * 10,
-      xpReward: energyLevel * 50,
-    });
-
-    return quests;
   }
 }

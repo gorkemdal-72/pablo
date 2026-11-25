@@ -1,6 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../trackers/tracker_info.dart';
 import '../providers/quests_provider.dart';
+
+const _typeLabels = {
+  'DAILY': 'Günlük',
+  'WEEKLY': 'Haftalık',
+  'MONTHLY': 'Aylık',
+  'RECOVERY': 'Toparlanma',
+  'STREAK': 'Seri',
+  'BALANCE': 'Denge',
+  'CHALLENGE': 'Meydan Okuma',
+};
 
 class QuestsScreen extends ConsumerWidget {
   const QuestsScreen({Key? key}) : super(key: key);
@@ -9,7 +20,6 @@ class QuestsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final questsState = ref.watch(questsProvider);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     return DefaultTabController(
       length: 2,
@@ -103,27 +113,12 @@ class QuestsScreen extends ConsumerWidget {
     final isCompleted = uq['status'] == 'COMPLETED';
     final isReady = uq['status'] == 'READY';
     final isActive = uq['status'] == 'ACTIVE';
+    final progress = uq['progress'];
 
-    Color typeColor = Colors.purpleAccent;
-    IconData typeIcon = Icons.star;
-    if (quest['statType'] == 'LEGS') {
-      typeColor = Colors.teal;
-      typeIcon = Icons.directions_walk;
-    } else if (quest['statType'] == 'BRAIN') {
-      typeColor = Colors.orange;
-      typeIcon = Icons.psychology;
-    } else if (quest['statType'] == 'ENERGY') {
-      typeColor = Colors.blue;
-      typeIcon = Icons.bedtime;
-    } else if (quest['statType'] == 'EYES') {
-      typeColor = Colors.green;
-      typeIcon = Icons.remove_red_eye;
-    }
-
-    String typeLabel = "Görev";
-    if (quest['type'] == 'DAILY') typeLabel = "Günlük";
-    if (quest['type'] == 'WEEKLY') typeLabel = "Haftalık";
-    if (quest['type'] == 'MONTHLY') typeLabel = "Aylık";
+    final info = trackerInfos[quest['trackingType']];
+    final typeColor = info?.color ?? Colors.purpleAccent;
+    final typeIcon = info?.icon ?? Icons.star;
+    final typeLabel = _typeLabels[quest['type']] ?? 'Görev';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -210,6 +205,29 @@ class QuestsScreen extends ConsumerWidget {
                 ),
               ],
             ),
+            if (isActive && progress != null) ...[
+              const SizedBox(height: 12),
+              Semantics(
+                label: 'İlerleme',
+                value: '${formatAmount(progress['value'])} / ${formatAmount(progress['target'])}',
+                child: LinearProgressIndicator(
+                  value: (progress['value'] / progress['target']).clamp(0.0, 1.0).toDouble(),
+                  minHeight: 6,
+                  borderRadius: BorderRadius.circular(4),
+                  color: typeColor,
+                  backgroundColor: typeColor.withOpacity(0.15),
+                ),
+              ),
+              const SizedBox(height: 4),
+              ExcludeSemantics(
+                child: Text(
+                  // Ekran süresi görevi gün bitince sonuçlanır
+                  '${formatAmount(progress['value'])} / ${formatAmount(progress['target'])}'
+                  '${quest['trackingType'] == 'screenTime' ? ' (gün bitince sonuçlanır)' : ''}',
+                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -261,14 +279,10 @@ class QuestsScreen extends ConsumerWidget {
                   )
                 else if (isReady)
                   ElevatedButton(
-                    onPressed: () {
-                      ref.read(questsProvider.notifier).completeQuest(uq['id']);
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                        content: Text(quest['rewardItem'] != null 
-                            ? 'Tebrikler! +${quest['coinReward']} Coin, +${quest['xpReward']} XP ve "${quest['rewardItem']['name']}" kazandınız!' 
-                            : 'Tebrikler! +${quest['coinReward']} Coin ve +${quest['xpReward']} XP kazandınız! 🪙'),
-                        backgroundColor: Colors.orange,
-                      ));
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      final message = await ref.read(questsProvider.notifier).completeQuest(uq['id']);
+                      messenger.showSnackBar(SnackBar(content: Text(message), backgroundColor: Colors.orange));
                     },
                     style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0)),
                     child: const Text('Ödülü Al', style: TextStyle(fontWeight: FontWeight.bold)),

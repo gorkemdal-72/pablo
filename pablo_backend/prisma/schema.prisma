@@ -18,6 +18,13 @@ model User {
   coinBalance      Int      @default(0)
   totalXp          Float    @default(0)
   level            Int      @default(1)
+
+  // Zorluk modu: EASY, NORMAL, HARD. Değişiklik nextDifficultyFrom gününde geçerli olur (bkz. difficulty.ts)
+  difficulty         String    @default("NORMAL")
+  difficultySince    DateTime  @default(now())
+  nextDifficulty     String?
+  nextDifficultyFrom DateTime?
+
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -91,7 +98,7 @@ model TrackingSetting {
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   type           String   // Örn: 'steps'
   isEnabled      Boolean  @default(true)
-  dailyGoal      Float?   // Örn: 10000 adım
+  dailyGoal      Float?   // Elle yazılan hedef; null ise otomatik (bkz. goals.ts)
 
   @@unique([userId, type])
 }
@@ -157,6 +164,7 @@ model Quest {
   description  String
   type         QuestType   @default(DAILY)
   statType     StatType    @default(GENERAL)
+  trackingType String?     // steps, focus... BALANCE görevinde null (birden çok takip)
   difficulty   Int         @default(1)
   targetValue  Float       
   coinReward   Int         @default(10)

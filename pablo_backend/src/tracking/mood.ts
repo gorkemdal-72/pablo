@@ -1,15 +1,18 @@
-// Pablo'nun günlük ruh hali: sadece bugünün verisine ve saate bakar, ceza yoktur.
-// shortcut: sert sonuçlar (hastalık vb.) yok, Aşama 4 zorluk modlarında eklenecek
-export type MoodCode = 'happy' | 'neutral' | 'tired' | 'strained' | 'bored';
+// Pablo'nun günlük ruh hali: bugünün verisine ve saate bakar; hastalık zor modun cezasıdır (difficulty.ts)
+export type MoodCode = 'sick' | 'happy' | 'neutral' | 'tired' | 'strained' | 'bored';
 
 export interface Mood {
   code: MoodCode;
   message: string;
 }
 
-// today: tür -> bugünkü değer (girilmemiş türler yok sayılır)
-export function computeMood(today: Record<string, number>, hour: number): Mood {
-  const { steps, focus, sleep, screenTime } = today;
+// today: açık takipler için tür -> bugünkü değer (girilmemiş türler yok sayılır)
+export function computeMood(today: Record<string, number>, hour: number, { sick = false, tracksSteps = true } = {}): Mood {
+  const { steps, focus, sleep, screenTime, exercise, water } = today;
+
+  if (sick) {
+    return { code: 'sick', message: 'Hastalandım... Bugün bir hedefini tuttur, yarın iyileşirim. (Görev ödülleri yarıya indi)' };
+  }
 
   if (sleep !== undefined && sleep < 6) {
     return { code: 'tired', message: 'Dün gece az uyuduk, gözlerim kapanıyor... Bu akşam erken yatalım mı?' };
@@ -23,12 +26,14 @@ export function computeMood(today: Record<string, number>, hour: number): Mood {
     focus !== undefined && focus >= 60,
     sleep !== undefined && sleep >= 7,
     screenTime !== undefined && screenTime <= 3,
+    exercise !== undefined && exercise >= 20,
+    water !== undefined && water >= 8,
   ].filter(Boolean).length;
 
   if (goodHabits >= 2) {
     return { code: 'happy', message: 'Bugün harikayız! Böyle devam!' };
   }
-  if (hour >= 18 && (steps ?? 0) < 1000) {
+  if (tracksSteps && hour >= 18 && (steps ?? 0) < 1000) {
     return { code: 'bored', message: 'Bugün hiç hareket etmedik... Kısa bir yürüyüşe ne dersin?' };
   }
   return { code: 'neutral', message: 'Bugün neler yapıyoruz?' };

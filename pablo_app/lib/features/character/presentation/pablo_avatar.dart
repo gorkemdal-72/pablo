@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 // (ruh haline göre yüz, şapka, gözlük). Kendi çizimlerinle değiştirmek için sprite'ları düzenlemen yeterli.
 class PabloAvatar extends StatelessWidget {
   final int legsLevel;
-  final String? mood; // happy, neutral, tired, strained, bored (sunucu hesaplar)
+  final String? mood; // sick, happy, neutral, tired, strained, bored (sunucu hesaplar)
   final List equippedItems; // kuşanılmış UserInventory kayıtları
   final double size;
 
@@ -88,9 +88,11 @@ const _faces = {
   'tired': ('line', 'o'),
   'strained': ('squint', 'flat'),
   'bored': ('dot', 'frown'),
+  'sick': ('line', 'frown'),
 };
 
 const _sleepyZ = ['####', '  # ', ' #  ', '####'];
+const _thermometer = ['   ##', '  #o#', ' #o# ', '##   '];
 
 // Şapkalar: genişlik kafa genişliğinin oranı, alt kenar kafa tepesinden ne kadar aşağıda (kafa genişliği oranı)
 const _hats = {
@@ -166,7 +168,10 @@ class _PixelLayers extends CustomPainter {
       _drawSprite(canvas, rows, Offset(body.headTop.dx, bottom - rows.length * cell / 2), cell);
     }
 
-    // 4. Uykuluysa kafanın yanında Z
+    // 4. Hastaysa ağzında termometre, uykuluysa kafanın yanında Z
+    if (mood == 'sick') {
+      _drawSprite(canvas, _thermometer, body.mouth + Offset(body.unit * 4, -body.unit), body.unit);
+    }
     if (mood == 'tired') {
       _drawSprite(canvas, _sleepyZ, body.headTop + Offset(body.headWidth * 0.6, 0), body.unit);
     }

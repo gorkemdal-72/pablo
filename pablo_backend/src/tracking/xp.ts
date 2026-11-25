@@ -8,6 +8,8 @@ export function calculateXp(type: string, value: number): number {
   if (type === 'focus') return (value / 120) * 500;
   if (type === 'sleep') return (Math.min(value, 9) / 8) * 500;
   if (type === 'screenTime') return Math.max(0, ((8 - value) / 8) * 500);
+  if (type === 'exercise') return (Math.min(value, 120) / 60) * 500;
+  if (type === 'water') return (Math.min(value, 8) / 8) * 200; // elle girilebildiği için düşük
   return 0;
 }
 

@@ -1,29 +1,22 @@
 import { Injectable } from '@nestjs/common';
-import { CharacterStat, TrackingEntry, Quest, QuestType, StatType } from '@prisma/client';
-import { IQuestGenerator } from './quest-generator.interface';
+import { QuestType } from '@prisma/client';
+import { TRACKERS } from '../../tracking/trackers';
+import { IQuestGenerator, QuestContext, QuestDraft, trackerQuest } from './quest-generator.interface';
 
 @Injectable()
 export class WeeklyQuestGenerator implements IQuestGenerator {
-  generate(userStats: CharacterStat[], recentEntries: TrackingEntry[]): Partial<Quest>[] {
-    const quests: Partial<Quest>[] = [];
+  generate(ctx: QuestContext): QuestDraft[] {
+    const tracker = ctx.trackers.find(t => TRACKERS[t.type].summable);
+    if (!tracker) return [];
 
-    const getStatLevel = (type: string) => {
-      const stat = userStats.find(s => s.statType === type);
-      return stat ? stat.level : 1;
-    };
-
-    const legsLevel = getStatLevel('legs');
-    quests.push({
-      title: 'Haftalık Yürüyüş Maratonu',
-      description: `Bu hafta boyunca toplam ${legsLevel * 30000} adım at.`,
-      type: QuestType.WEEKLY,
-      statType: StatType.LEGS,
-      difficulty: legsLevel,
-      targetValue: legsLevel * 30000,
-      coinReward: legsLevel * 50,
-      xpReward: legsLevel * 300,
-    });
-
-    return quests;
+    // Hafta ortasında başlayan hedefi de ödülü de kalan gün kadar
+    const daysLeft = 7 - ((ctx.now.getDay() + 6) % 7);
+    const { label, questText } = TRACKERS[tracker.type];
+    const target = Math.round(tracker.goal * daysLeft * 0.9);
+    return [trackerQuest(ctx, tracker, {
+      title: `Haftalık Maraton: ${label}`,
+      description: `Pazar gününe kadar toplam ${questText(target)}.`,
+      type: QuestType.WEEKLY, targetValue: target, coin: 50 * daysLeft / 7, xp: 300 * daysLeft / 7,
+    })];
   }
 }

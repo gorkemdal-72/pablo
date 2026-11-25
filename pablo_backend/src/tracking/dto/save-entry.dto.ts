@@ -1,10 +1,10 @@
 import { IsIn, IsNumber, Matches, Min } from 'class-validator';
+import { TRACKING_TYPES } from '../trackers';
 
-export const TRACKING_TYPES = ['steps', 'focus', 'sleep', 'screenTime'] as const;
 export const ENTRY_SOURCES = ['sensor', 'manual'] as const;
 
 export class SaveEntryDto {
-  @IsIn([...TRACKING_TYPES], { message: 'Geçersiz takip türü.' })
+  @IsIn(TRACKING_TYPES, { message: 'Geçersiz takip türü.' })
   type: string;
 
   @IsNumber({ allowNaN: false, allowInfinity: false })

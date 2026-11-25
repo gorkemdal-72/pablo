@@ -28,6 +28,14 @@ describe('TrackingService.saveEntry doğrulama', () => {
       .rejects.toThrow('sensöründen');
   });
 
+  it('production: elle girilen egzersizi reddeder, suyu kabul eder', async () => {
+    process.env.NODE_ENV = 'production';
+    await expect(service.saveEntry('u', { type: 'exercise', value: 30, date: today(), source: 'manual' }))
+      .rejects.toThrow('sensöründen');
+    await expect(service.saveEntry('u', { type: 'water', value: 3, date: today(), source: 'manual' }))
+      .resolves.toBeDefined();
+  });
+
   it('production: eski tarihi reddeder', async () => {
     process.env.NODE_ENV = 'production';
     await expect(service.saveEntry('u', { type: 'sleep', value: 7, date: '2020-01-01', source: 'manual' }))

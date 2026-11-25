@@ -18,6 +18,14 @@ describe('computeMood', () => {
     expect(computeMood({}, 9).code).toBe('neutral');
   });
 
+  it('hastalık her şeyden önce gelir', () => {
+    expect(computeMood({ sleep: 5, steps: 12000 }, 10, { sick: true }).code).toBe('sick');
+  });
+
+  it('adım takibi kapalıysa hareketsizlikten yakınmaz', () => {
+    expect(computeMood({}, 19, { tracksSteps: false }).code).toBe('neutral');
+  });
+
   it('girilmemiş ekran süresi iyi sayılmaz', () => {
     expect(computeMood({ steps: 7000 }, 10).code).toBe('neutral');
   });

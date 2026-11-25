@@ -1,21 +1,19 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/app_clock.dart';
 import '../../../core/network/api_client.dart';
 import '../../store/providers/store_provider.dart';
 
 class QuestsState {
-  final List availableQuests;
   final List myQuests;
   final bool isLoading;
 
   QuestsState({
-    this.availableQuests = const [], 
-    this.myQuests = const [], 
+    this.myQuests = const [],
     this.isLoading = true
   });
 
-  QuestsState copyWith({List? availableQuests, List? myQuests, bool? isLoading}) {
+  QuestsState copyWith({List? myQuests, bool? isLoading}) {
     return QuestsState(
-      availableQuests: availableQuests ?? this.availableQuests,
       myQuests: myQuests ?? this.myQuests,
       isLoading: isLoading ?? this.isLoading,
     );
@@ -32,11 +30,9 @@ class QuestsNotifier extends Notifier<QuestsState> {
   Future<void> fetchQuests() async {
     state = state.copyWith(isLoading: true);
     try {
-      final availableRes = await ApiClient.dio.get('/quests/available');
-      final myQuestsRes = await ApiClient.dio.get('/quests/my-quests');
+      final myQuestsRes = await ApiClient.dio.get('/quests/my-quests', queryParameters: AppClock.query);
 
       state = state.copyWith(
-        availableQuests: availableRes.data as List,
         myQuests: myQuestsRes.data as List,
         isLoading: false
       );
@@ -46,38 +42,19 @@ class QuestsNotifier extends Notifier<QuestsState> {
     }
   }
 
-  Future<bool> assignQuest(String questId) async {
+  // Kullanıcıya gösterilecek sonuç mesajını döndürür
+  Future<String> completeQuest(String userQuestId) async {
     try {
-      await ApiClient.dio.post('/quests/$questId/assign');
+      final res = await ApiClient.dio.post('/quests/user-quest/$userQuestId/complete', queryParameters: AppClock.query);
       await fetchQuests();
-      return true;
-    } catch (e) {
-      print("Görev atama hatası: $e");
-      return false;
-    }
-  }
-
-  Future<bool> completeQuest(String userQuestId) async {
-    try {
-      await ApiClient.dio.post('/quests/user-quest/$userQuestId/complete');
-      await fetchQuests();
-      // Import needed above, but we can just use ref
       ref.read(storeProvider.notifier).fetchStoreData();
-      return true;
-    } catch (e) {
-      print("Görev tamamlama hatası: $e");
-      return false;
-    }
-  }
 
-  Future<void> generateQuests() async {
-    try {
-      state = state.copyWith(isLoading: true);
-      await ApiClient.dio.post('/quests/generate');
-      await fetchQuests();
+      final reward = res.data['quest']['rewardItem'];
+      return 'Tebrikler! +${res.data['coinReward']} Coin ve +${res.data['xpReward']} XP kazandın!'
+          '${reward != null ? ' "${reward['name']}" da senin!' : ''}'
+          '${res.data['sick'] == true ? ' (Pablo hasta olduğu için ödül yarıya indi)' : ''}';
     } catch (e) {
-      print("Görev oluşturma hatası: $e");
-      state = state.copyWith(isLoading: false);
+      return ApiClient.errorMessage(e);
     }
   }
 }

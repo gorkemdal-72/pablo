@@ -1,220 +1,148 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { UserQuest, Quest, StoreItem } from '@prisma/client';
+import { Quest, QuestType, UserQuest } from '@prisma/client';
 import { DailyQuestGenerator } from './generators/daily-quest.generator';
-import { RecoveryQuestGenerator } from './generators/recovery-quest.generator';
+import { SpecialQuestGenerator, SPECIAL_TYPES, STREAK_DAYS } from './generators/special-quest.generator';
 import { WeeklyQuestGenerator } from './generators/weekly-quest.generator';
 import { MonthlyQuestGenerator } from './generators/monthly-quest.generator';
-import { IQuestGenerator } from './generators/quest-generator.interface';
+import { QuestContext } from './generators/quest-generator.interface';
+import { QuestProgress, questProgress } from './quest-progress';
 import { addXp } from '../tracking/xp';
+import { addDays, DAY_MS, endOfDay, startOfDay, toDayStr, virtualNow } from '../tracking/days';
+import { DIFFICULTY_RULES, isSick, resolveDifficulty, SICK_REWARD_RATIO } from '../tracking/difficulty';
+import { loadTrackerStates, weeklyRatio } from '../tracking/goals';
+
+// Süresi dolan görev 1 gün daha bekler: dünün sensör verisi sabah gelebilir, hazır ödül ertesi gün alınabilir
+const GRACE_MS = DAY_MS;
 
 @Injectable()
 export class QuestsService {
-  private generators: IQuestGenerator[];
-
   constructor(
     private prisma: PrismaService,
     private dailyGen: DailyQuestGenerator,
-    private recoveryGen: RecoveryQuestGenerator,
+    private specialGen: SpecialQuestGenerator,
     private weeklyGen: WeeklyQuestGenerator,
     private monthlyGen: MonthlyQuestGenerator,
-  ) {
-    this.generators = [dailyGen, recoveryGen, weeklyGen, monthlyGen];
+  ) {}
+
+  // Kullanıcının bu gün/hafta/ay için eksik görevlerini üretir
+  private async generateQuestsForUser(userId: string, now: Date): Promise<void> {
+    const day = toDayStr(now);
+    const monday = addDays(startOfDay(now), -((now.getDay() + 6) % 7));
+    const slots = {
+      daily: `${userId}_DAILY_${day}`,
+      special: `${userId}_SPECIAL_${day}`,
+      weekly: `${userId}_WEEKLY_${toDayStr(monday)}`,
+      monthly: `${userId}_MONTHLY_${day.slice(0, 7)}`,
+    };
+
+    const [existing, specials] = await Promise.all([
+      this.prisma.userQuest.findMany({
+        where: { id: { in: [`${slots.daily}_0`, `${slots.weekly}_0`, `${slots.monthly}_0`] } },
+        select: { id: true },
+      }),
+      this.prisma.userQuest.findMany({
+        where: { userId, quest: { type: { in: SPECIAL_TYPES } } },
+        orderBy: { assignedAt: 'desc' },
+        take: 1,
+        include: { quest: true },
+      }),
+    ]);
+    const has = (slot: string) => existing.some(uq => uq.id === `${slot}_0`);
+    const lastSpecial = specials[0];
+    const needsSpecial = !lastSpecial?.endDate || lastSpecial.endDate < now;
+    if (has(slots.daily) && has(slots.weekly) && has(slots.monthly) && !needsSpecial) return;
+
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    const { mode } = resolveDifficulty(user, now);
+    const states = await loadTrackerStates(this.prisma, userId, now, mode);
+    const ctx: QuestContext = {
+      trackers: states.filter(s => s.isEnabled).sort((a, b) => weeklyRatio(a, now) - weeklyRatio(b, now)),
+      now,
+      rewardMultiplier: DIFFICULTY_RULES[mode].reward,
+      lastSpecial: lastSpecial?.quest.type,
+    };
+
+    const drafts = [
+      ...(has(slots.daily) ? [] : this.dailyGen.generate(ctx).map(q => ({ q, slot: slots.daily }))),
+      ...(needsSpecial ? this.specialGen.generate(ctx).map(q => ({ q, slot: slots.special })) : []),
+      ...(has(slots.weekly) ? [] : this.weeklyGen.generate(ctx).map(q => ({ q, slot: slots.weekly }))),
+      ...(has(slots.monthly) ? [] : this.monthlyGen.generate(ctx).map(q => ({ q, slot: slots.monthly }))),
+    ];
+
+    const endDates: Partial<Record<QuestType, Date>> = {
+      STREAK: endOfDay(addDays(now, STREAK_DAYS - 1)),
+      WEEKLY: endOfDay(addDays(monday, 6)),
+      MONTHLY: endOfDay(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+    };
+
+    for (const { q, slot } of drafts) {
+      const index = drafts.filter(d => d.slot === slot).findIndex(d => d.q === q);
+      const isLong = q.type === QuestType.WEEKLY || q.type === QuestType.MONTHLY;
+      try {
+        await this.prisma.userQuest.create({
+          data: {
+            // Sabit id: uygulama aynı anda birkaç istek atınca aynı görev iki kez üretilemez
+            id: `${slot}_${index}`,
+            user: { connect: { id: userId } },
+            status: 'ACTIVE',
+            assignedAt: now,
+            endDate: endDates[q.type] ?? endOfDay(now),
+            quest: { create: { ...q, rewardItemId: isLong ? await this.pickTitleReward(userId) : null } },
+          },
+        });
+      } catch (e) {
+        if (e.code !== 'P2002') throw e; // diğer istek bu görevi üretmiş
+      }
+    }
   }
 
-  // Kullanıcı için görevleri üretir (Generate)
-  async generateQuestsForUser(userId: string, targetDate?: Date): Promise<void> {
-    const today = targetDate ? new Date(targetDate) : new Date();
-    today.setHours(0, 0, 0, 0);
+  // Uzun görevlerde yarı ihtimalle, kullanıcıda olmayan bir unvan
+  private async pickTitleReward(userId: string): Promise<string | null> {
+    if (Math.random() < 0.5) return null;
+    const titles = await this.prisma.storeItem.findMany({
+      where: { category: 'title', owners: { none: { userId } } },
+    });
+    return titles.length > 0 ? titles[Math.floor(Math.random() * titles.length)].id : null;
+  }
 
-    // 1. Süresi dolmuş (veya eski sistemden kalma) tamamlanmamış görevleri temizle
-    await this.prisma.userQuest.deleteMany({
+  // Kullanıcının görevleri: aktif (ilerlemesiyle), ödülü hazır ve son 30 günde tamamlananlar
+  async getMyQuests(userId: string, dateStr?: string) {
+    const now = virtualNow(dateStr);
+
+    await this.evaluateActiveQuests(userId, now);
+    await this.prisma.userQuest.updateMany({
       where: {
         userId,
         status: { in: ['ACTIVE', 'READY'] },
-        OR: [
-          { endDate: { lt: today } },
-          { endDate: null }
-        ]
-      }
+        OR: [{ endDate: { lt: new Date(now.getTime() - GRACE_MS) } }, { endDate: null }],
+      },
+      data: { status: 'FAILED' },
     });
-
-    const stats = await this.prisma.characterStat.findMany({ where: { userId } });
-    
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-    const recentEntries = await this.prisma.trackingEntry.findMany({
-      where: { userId, date: { gte: sevenDaysAgo } }
-    });
-
-    // Kullanıcının mevcut aktif görev tiplerini kontrol et ki aynısından bir daha üretmeyelim
-    const currentActive = await this.prisma.userQuest.findMany({
-      where: { userId, status: { in: ['ACTIVE', 'READY'] } },
-      include: { quest: true }
-    });
-    
-    const hasDaily = currentActive.some(uq => uq.quest.type === 'DAILY' || uq.quest.type === 'RECOVERY');
-    const hasWeekly = currentActive.some(uq => uq.quest.type === 'WEEKLY');
-    const hasMonthly = currentActive.some(uq => uq.quest.type === 'MONTHLY');
-
-    const newQuestsData = [];
-    
-    if (!hasDaily) {
-      newQuestsData.push(...this.dailyGen.generate(stats, recentEntries));
-      newQuestsData.push(...this.recoveryGen.generate(stats, recentEntries));
-    }
-    if (!hasWeekly) {
-      newQuestsData.push(...this.weeklyGen.generate(stats, recentEntries));
-    }
-    if (!hasMonthly) {
-      newQuestsData.push(...this.monthlyGen.generate(stats, recentEntries));
-    }
-
-    if (newQuestsData.length === 0) return; // Üretilecek görev yok
-
-    const titles = await this.prisma.storeItem.findMany({ where: { category: 'title' } });
-    const randomTitle = titles.length > 0 ? titles[Math.floor(Math.random() * titles.length)] : null;
-    let badgeGiven = false;
-
-    for (const q of newQuestsData) {
-      let rewardId = null;
-      if (!badgeGiven && randomTitle && Math.random() > 0.5) {
-        rewardId = randomTitle.id;
-        badgeGiven = true;
-      }
-
-      const createdQuest = await this.prisma.quest.create({
-        data: {
-          title: q.title!,
-          description: q.description!,
-          type: q.type,
-          statType: q.statType,
-          difficulty: q.difficulty,
-          targetValue: q.targetValue!,
-          coinReward: q.coinReward,
-          xpReward: q.xpReward,
-          rewardItemId: rewardId,
-        }
-      });
-      
-      let endDate = targetDate ? new Date(targetDate) : new Date();
-      endDate.setHours(23, 59, 59, 999);
-      if (q.type === 'WEEKLY') {
-        const day = endDate.getDay();
-        const diff = endDate.getDate() - day + (day === 0 ? -6 : 1) + 6;
-        endDate.setDate(diff);
-      } else if (q.type === 'MONTHLY') {
-        endDate = new Date(endDate.getFullYear(), endDate.getMonth() + 1, 0, 23, 59, 59, 999);
-      }
-
-      await this.prisma.userQuest.create({
-        data: {
-          userId,
-          questId: createdQuest.id,
-          status: 'ACTIVE',
-          endDate: endDate
-        }
-      });
-    }
-  }
-
-  // Henüz alınmamış veya tamamlanmış görevleri (havuzu) getirir
-  async getAvailableQuests(userId: string) {
-    return this.prisma.quest.findMany({
-      where: {
-        userQuests: {
-          // Görevler kişiye özel üretiliyor; başka birine atanmış görevler havuzda görünmemeli
-          none: {
-            OR: [{ userId: { not: userId } }, { status: 'ACTIVE' }]
-          }
-        }
-      }
-    });
-  }
-
-  // Kullanıcının üstlendiği görevleri getirir
-  async getMyQuests(userId: string, autoGenerate: boolean = true): Promise<(UserQuest & { quest: Quest & { rewardItem: StoreItem | null } })[]> {
-    const today = new Date();
-    
-    // Önce süresi dolmuş aktif/ready görevleri temizle
-    await this.prisma.userQuest.deleteMany({
-      where: {
-        userId,
-        status: { in: ['ACTIVE', 'READY'] },
-        OR: [
-          { endDate: { lt: today } },
-          { endDate: null }
-        ]
-      }
-    });
-
-    const thirtyDaysAgo = new Date(today);
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    await this.generateQuestsForUser(userId, now);
+    // Yeni görevin hedefi bugünkü veriyle zaten tutmuş olabilir
+    const progress = await this.evaluateActiveQuests(userId, now);
 
     const quests = await this.prisma.userQuest.findMany({
-      where: { 
+      where: {
         userId,
         OR: [
-          { status: { in: ['ACTIVE', 'READY'] } }, // Tüm aktifler
-          { status: 'COMPLETED', completedAt: { gte: thirtyDaysAgo } } // Son 30 günün tamamlananları
-        ]
+          { status: 'ACTIVE', endDate: { gte: now } },
+          { status: 'READY' },
+          { status: 'COMPLETED', completedAt: { gte: addDays(now, -30) } },
+        ],
       },
-      include: { 
-        quest: {
-          include: { rewardItem: true }
-        } 
-      },
-      orderBy: { assignedAt: 'desc' }
+      include: { quest: { include: { rewardItem: true } } },
+      orderBy: { assignedAt: 'desc' },
     });
-
-    if (autoGenerate) {
-      const hasDailyActive = quests.some(q => (q.status === 'ACTIVE' || q.status === 'READY') && q.quest.type === 'DAILY');
-      // Eğer hiç günlük görev yoksa (hepsini bitirmiş olsa bile, gün değişmişse yeni üretmeli miyiz?
-      // "Eğer hiç aktif görevi yoksa" mantığı yerine, "Bugün üretilmiş günlük görev yoksa" yapalım
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const hasGeneratedToday = quests.some(q => q.assignedAt >= today && q.quest.type === 'DAILY');
-      
-      if (!hasGeneratedToday && !hasDailyActive) {
-        await this.generateQuestsForUser(userId);
-        return this.getMyQuests(userId, false);
-      }
-    }
-
-    return quests;
-  }
-
-  // Bir görevi kullanıcının listesine (Aktif olarak) ekler
-  async assignQuest(userId: string, questId: string) {
-    const existing = await this.prisma.userQuest.findFirst({
-      where: { userId, questId, status: 'ACTIVE' }
-    });
-
-    if (existing) {
-      throw new BadRequestException('Bu görev zaten aktif olarak listenizde.');
-    }
-
-    const ownedByOther = await this.prisma.userQuest.findFirst({
-      where: { questId, userId: { not: userId } }
-    });
-    if (ownedByOther) {
-      throw new BadRequestException('Bu görev başka bir kullanıcıya ait.');
-    }
-
-    return this.prisma.userQuest.create({
-      data: {
-        userId,
-        questId,
-        status: 'ACTIVE'
-      },
-      include: { quest: true }
-    });
+    return quests.map(uq => ({ ...uq, progress: progress.get(uq.id) ?? null }));
   }
 
   // Görevi tamamlar ve ödülü verir (Sadece READY statüsündeyse alınabilir)
-  async completeQuest(userId: string, userQuestId: string) {
+  async completeQuest(userId: string, userQuestId: string, dateStr?: string) {
+    const now = virtualNow(dateStr);
     const userQuest = await this.prisma.userQuest.findFirst({
-      where: { id: userQuestId, userId, status: 'READY' },
+      where: { id: userQuestId, userId, status: 'READY', endDate: { gte: new Date(now.getTime() - GRACE_MS) } },
       include: { quest: { include: { rewardItem: true } } }
     });
 
@@ -227,20 +155,25 @@ export class QuestsService {
       where: { id: userQuestId, status: 'READY' },
       data: {
         status: 'COMPLETED',
-        completedAt: new Date()
+        completedAt: now
       }
     });
     if (count === 0) {
       throw new BadRequestException('Ödülü alınabilecek hazır bir görev bulunamadı.');
     }
-    const updatedUserQuest = { ...userQuest, status: 'COMPLETED' };
 
-    // 2. Kullanıcıya ödül coin ve XP ver (level XP ile birlikte güncellenir)
+    // 2. Kullanıcıya ödül coin ve XP ver (level XP ile birlikte güncellenir). Pablo hastaysa ödül yarıya iner.
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    const difficulty = resolveDifficulty(user, now);
+    const sick = isSick(difficulty, await loadTrackerStates(this.prisma, userId, now, difficulty.mode), now);
+    const ratio = sick ? SICK_REWARD_RATIO : 1;
+    const coinReward = Math.round(userQuest.quest.coinReward * ratio);
+    const xpReward = Math.round(userQuest.quest.xpReward * ratio);
     await this.prisma.user.update({
       where: { id: userId },
-      data: { coinBalance: { increment: userQuest.quest.coinReward } }
+      data: { coinBalance: { increment: coinReward } }
     });
-    await addXp(this.prisma, userId, userQuest.quest.xpReward);
+    await addXp(this.prisma, userId, xpReward);
 
     // 3. Eğer görev bir eşya veriyorsa onu da çantasına ekle
     if (userQuest.quest.rewardItemId) {
@@ -263,77 +196,45 @@ export class QuestsService {
       }
     }
 
-    return updatedUserQuest;
+    return { ...userQuest, status: 'COMPLETED', coinReward, xpReward, sick };
   }
 
-  // Yeni girilen verilerle görevlerin tamamlanıp tamamlanmadığını kontrol eder
-  async evaluateActiveQuests(userId: string, date: Date) {
-    const activeQuests = await this.prisma.userQuest.findMany({
-      where: { userId, status: 'ACTIVE' },
-      include: { quest: { include: { rewardItem: true } } }
+  // Aktif görevlerin ilerlemesini hesaplar, tamamlananları READY yapar
+  async evaluateActiveQuests(userId: string, now: Date = new Date()): Promise<Map<string, QuestProgress>> {
+    const result = new Map<string, QuestProgress>();
+    const active = (await this.prisma.userQuest.findMany({
+      where: { userId, status: 'ACTIVE', endDate: { gte: new Date(now.getTime() - GRACE_MS) } },
+      include: { quest: true },
+    })) as (UserQuest & { quest: Quest; endDate: Date })[];
+    if (active.length === 0) return result;
+
+    const earliest = new Date(Math.min(...active.map(uq => uq.assignedAt.getTime())));
+    const entries = await this.prisma.trackingEntry.findMany({
+      where: { userId, date: { gte: startOfDay(earliest) } },
     });
+    const values = new Map<string, Map<string, number>>();
+    for (const e of entries) {
+      if (!values.has(e.type)) values.set(e.type, new Map());
+      values.get(e.type)!.set(toDayStr(e.date), e.value);
+    }
 
-    if (activeQuests.length === 0) return;
-
-    for (const uq of activeQuests) {
-      const q = uq.quest;
-      let completed = false;
-      let totalValue = 0;
-
-      if (q.type === 'WEEKLY' || q.type === 'MONTHLY') {
-        // Haftalık ve Aylık görevler için başlangıç tarihinden bugüne kadarki tüm kayıtları topla
-        const entries = await this.prisma.trackingEntry.findMany({
-          where: { 
-            userId, 
-            date: { gte: uq.assignedAt, lte: date } 
-          }
-        });
-
-        if (q.statType === 'LEGS') {
-          totalValue = entries.filter(e => e.type === 'steps').reduce((sum, e) => sum + e.value, 0);
-        } else if (q.statType === 'BRAIN') {
-          totalValue = entries.filter(e => e.type === 'focus').reduce((sum, e) => sum + e.value, 0);
-        } else if (q.statType === 'ENERGY') {
-          totalValue = entries.filter(e => e.type === 'sleep').reduce((sum, e) => sum + e.value, 0);
-        } else if (q.statType === 'EYES') {
-          totalValue = entries.filter(e => e.type === 'screenTime').reduce((sum, e) => sum + e.value, 0);
-        }
-      } else {
-        // Günlük veya diğer görevler için sadece bugünün kaydına bak
-        const todayEntries = await this.prisma.trackingEntry.findMany({
-          where: { userId, date }
-        });
-
-        if (q.statType === 'LEGS') {
-          totalValue = todayEntries.find(e => e.type === 'steps')?.value || 0;
-        } else if (q.statType === 'BRAIN') {
-          totalValue = todayEntries.find(e => e.type === 'focus')?.value || 0;
-        } else if (q.statType === 'ENERGY') {
-          totalValue = todayEntries.find(e => e.type === 'sleep')?.value || 0;
-        } else if (q.statType === 'EYES') {
-          totalValue = todayEntries.find(e => e.type === 'screenTime')?.value || 0;
-        }
+    for (const uq of active) {
+      let dayStates;
+      if (uq.quest.type === QuestType.BALANCE) {
+        // Hedefler görevin kendi gününe göre
+        const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+        dayStates = await loadTrackerStates(this.prisma, userId, uq.endDate, resolveDifficulty(user, uq.endDate).mode);
       }
 
-      // 0 Girildiğinde (veya girilmediğinde) görev tamamlanmasın. 
-      // Ancak EYES (Ekran süresi) görevlerinde amaç belli bir saatin altında tutmak olduğu için 
-      // veri gerçekten girilmişse ve targetValue'dan küçükse tamamlanır.
-      if (q.statType === 'EYES') {
-        if (totalValue > 0 && totalValue <= q.targetValue) {
-          completed = true;
-        }
-      } else {
-        if (totalValue > 0 && totalValue >= q.targetValue) {
-          completed = true;
-        }
-      }
-
-      if (completed) {
-        await this.prisma.userQuest.update({
-          where: { id: uq.id },
-          data: { status: 'READY' }
+      const progress = questProgress(uq.quest, { start: uq.assignedAt, end: uq.endDate, now }, values, dayStates);
+      result.set(uq.id, progress);
+      if (progress.done) {
+        await this.prisma.userQuest.updateMany({
+          where: { id: uq.id, status: 'ACTIVE' }, // arada ödülü alınmış görevi geri READY yapma
+          data: { status: 'READY' },
         });
       }
     }
+    return result;
   }
 }

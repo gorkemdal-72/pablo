@@ -1,13 +1,19 @@
-import { Controller, Post, Get, Body, UseGuards, Request, Query, NotFoundException, Param } from '@nestjs/common';
+import { Controller, Post, Get, Put, Body, UseGuards, Request, Query, NotFoundException, Param } from '@nestjs/common';
 import { TrackingService } from './tracking.service';
 import { SaveEntryDto } from './dto/save-entry.dto';
 import { StartFocusDto } from './dto/start-focus.dto';
+import { UpdateTrackerDto } from './dto/update-tracker.dto';
+import { SetDifficultyDto } from './dto/set-difficulty.dto';
+import { TrackerSettingsService } from './tracker-settings.service';
 import { AuthGuard } from '../auth/auth.guard';
 
 @UseGuards(AuthGuard) // Bu endpointleri sadece giriş yapmış kullanıcılar (JWT Token) çağırabilir
 @Controller('tracking')
 export class TrackingController {
-  constructor(private readonly trackingService: TrackingService) {}
+  constructor(
+    private readonly trackingService: TrackingService,
+    private readonly settingsService: TrackerSettingsService,
+  ) {}
 
   // Dinamik olarak her türlü takip verisini kaydeder
   @Post('entry')
@@ -31,6 +37,21 @@ export class TrackingController {
     return this.trackingService.getUserProfile(userId, isOwnProfile, date);
   }
 
+  @Get('settings')
+  async getSettings(@Request() req: any, @Query('date') date?: string) {
+    return this.settingsService.getSettings(req.user.sub, date);
+  }
+
+  @Put('settings/:type')
+  async updateTracker(@Request() req: any, @Param('type') type: string, @Body() body: UpdateTrackerDto) {
+    return this.settingsService.updateTracker(req.user.sub, type, body);
+  }
+
+  @Put('difficulty')
+  async setDifficulty(@Request() req: any, @Body() body: SetDifficultyDto) {
+    return this.settingsService.setDifficulty(req.user.sub, body.difficulty);
+  }
+
   @Post('focus/start')
   async startFocus(@Request() req: any, @Body() body: StartFocusDto) {
     return this.trackingService.startFocus(req.user.sub, body.plannedMinutes);
@@ -48,43 +69,11 @@ export class TrackingController {
 
   // Geliştirme/Test amaçlı gün atlatma (Cron Job simülasyonu)
   @Post('simulate-day')
-  async simulateDay(@Request() req: any, @Body() body: { date?: string }) {
+  async simulateDay(@Body() body: { date?: string }) {
     // Tüm kullanıcıların statlarını yeniden hesaplar; production'da kimse çağıramamalı
     if (process.env.NODE_ENV === 'production') throw new NotFoundException();
     await this.trackingService.calculateDailyCharacterLevels(body.date);
-    
-    // Test amaçlı: QuestsService'in "bugün görev ürettik mi" ve "görevlerin süresi doldu mu" 
-    // kontrollerini aşmak için tüm mevcut görevlerin assignedAt ve endDate tarihlerini 1 gün eskiye çekiyoruz.
-    const prisma = (this.trackingService as any).prisma;
-    if (prisma) {
-      const quests = await prisma.userQuest.findMany({ where: { userId: req.user.sub } });
-      for (const q of quests) {
-        const newAssigned = new Date(q.assignedAt);
-        newAssigned.setDate(newAssigned.getDate() - 1);
-        
-        let newEnd = null;
-        if (q.endDate) {
-          newEnd = new Date(q.endDate);
-          newEnd.setDate(newEnd.getDate() - 1);
-        }
-
-          await prisma.userQuest.update({
-            where: { id: q.id },
-            data: { 
-              assignedAt: newAssigned,
-              ...(newEnd ? { endDate: newEnd } : {})
-            }
-          });
-        }
-        
-        // Simüle edilen gün için taze görevleri yeni tarihe göre üret!
-        if (body.date) {
-          const virtualDate = new Date(body.date);
-          await this.trackingService['questsService'].generateQuestsForUser(req.user.sub, virtualDate);
-        }
-      }
-
-    return { success: true, message: 'Gün atlatıldı ve statüler hesaplandı.' };
+        return { success: true, message: 'Gün atlatıldı ve statüler hesaplandı.' };
   }
 
   @Get('entries/today')
