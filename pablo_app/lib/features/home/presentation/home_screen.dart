@@ -450,7 +450,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObse
                     ),
                     const SizedBox(height: 12),
                     PabloAvatar(
-                      legsLevel: _levels['legs'] ?? 1,
+                      levels: _levels,
                       mood: _mood?['code'],
                       equippedItems: equipped,
                       size: 120,

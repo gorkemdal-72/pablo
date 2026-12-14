@@ -3,10 +3,14 @@ import '../../data/secure_storage.dart';
 import 'package:flutter/foundation.dart';
 
 class ApiClient {
-  // Android emülatör için 10.0.2.2, iOS/Web için localhost kullanılır.
-  static final String _baseUrl = defaultTargetPlatform == TargetPlatform.android
-      ? 'http://10.0.2.2:3000'
-      : 'http://localhost:3000';
+  // Gerçek telefon için: flutter run --dart-define=API_URL=http://<bilgisayarın-ip'si>:3000
+  // Verilmezse Android emülatör için 10.0.2.2, iOS/Web için localhost kullanılır.
+  static const String _apiUrl = String.fromEnvironment('API_URL');
+  static final String _baseUrl = _apiUrl.isNotEmpty
+      ? _apiUrl
+      : defaultTargetPlatform == TargetPlatform.android
+          ? 'http://10.0.2.2:3000'
+          : 'http://localhost:3000';
 
   static final Dio dio = Dio(BaseOptions(
     baseUrl: _baseUrl,

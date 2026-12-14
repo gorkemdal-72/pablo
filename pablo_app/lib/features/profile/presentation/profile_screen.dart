@@ -153,7 +153,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     Text('${storeState.totalXp.toInt()} Toplam XP', style: TextStyle(color: Colors.grey.shade600)),
                   const SizedBox(height: 16),
                   PabloAvatar(
-                    legsLevel: _getLevel('legs'),
+                    levels: {for (final s in _stats) s['statType']: s['level']},
                     mood: _mood?['code'],
                     equippedItems: _inventory.where((i) => i['isEquipped'] == true).toList(),
                   ),

@@ -1,16 +1,18 @@
+import 'dart:math';
 import 'package:flutter/material.dart';
 
-// Pablo: vücut resmi (Bacak seviyesine göre) + üstüne koddan çizilen piksel katmanlar
-// (ruh haline göre yüz, şapka, gözlük). Kendi çizimlerinle değiştirmek için sprite'ları düzenlemen yeterli.
+// Pablo tamamen koddan çizilir: 32x36 piksellik bir ızgara. Her stat vücudun bir bölgesini kademeli değiştirir:
+// Bacak -> bacaklar, Güç -> kollar ve göğüs, ikisinin ortalaması -> göbek, Zindelik -> ten rengi,
+// Enerji -> göz altları, Göz -> gözler, Beyin -> kafa çevresindeki yıldızlar. Ruh hali yüzü değiştirir.
 class PabloAvatar extends StatelessWidget {
-  final int legsLevel;
+  final Map<String, int> levels; // statType -> seviye (1-5)
   final String? mood; // sick, happy, neutral, tired, strained, bored (sunucu hesaplar)
   final List equippedItems; // kuşanılmış UserInventory kayıtları
   final double size;
 
   const PabloAvatar({
     super.key,
-    required this.legsLevel,
+    required this.levels,
     this.mood,
     this.equippedItems = const [],
     this.size = 140,
@@ -18,8 +20,7 @@ class PabloAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final body = _bodies[legsLevel < 2 ? 0 : (legsLevel == 2 ? 1 : 2)];
-    final spriteKeys = equippedItems
+    final items = equippedItems
         .map((e) => e['item']?['assetUrl'])
         .whereType<String>()
         .where((url) => url.startsWith('pixel:'))
@@ -32,56 +33,51 @@ class PabloAvatar extends StatelessWidget {
       child: SizedBox(
         width: size,
         height: size,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Image.asset(body.asset, fit: BoxFit.contain),
-            CustomPaint(painter: _PixelLayers(body, mood ?? 'neutral', spriteKeys)),
-          ],
-        ),
+        child: CustomPaint(painter: _GridPainter(drawPablo(levels: levels, mood: mood, items: items))),
       ),
     );
   }
 }
 
-// Koordinatlar 1024x1024 resim uzayında, resimler ölçülerek bulundu.
-class _Body {
-  final String asset;
-  final double unit; // resimdeki bir pikselin kenar uzunluğu
-  final Offset leftEye, rightEye, mouth;
-  final Rect faceRect; // çizilmiş orijinal yüzün silineceği alan
-  final Offset headTop; // kafanın en üst noktası (ortası)
-  final double headWidth;
+const gridWidth = 32, gridHeight = 36;
 
-  const _Body(this.asset, this.unit, this.leftEye, this.rightEye, this.mouth, this.faceRect, this.headTop, this.headWidth);
-}
+const _outline = Color(0xFF1A1A1A);
+const _white = Color(0xFFFFFFFF);
+const _shorts = Color(0xFF3949AB);
+const _shoes = Color(0xFF5D4037);
+const _blush = Color(0xFFF48FB1);
+const _eyeBags = Color(0xFF9C8FB8);
+const _redEye = Color(0xFFE57373);
+const _brainStar = Color(0xFFFFA726);
+const _energySpark = Color(0xFF42A5F5);
 
-const _bodies = [
-  _Body('assets/images/char_lvl_1.jpg', 14, Offset(414, 332), Offset(547, 332), Offset(481, 376),
-      Rect.fromLTRB(390, 305, 575, 398), Offset(508, 226), 306),
-  _Body('assets/images/char_lvl_2.jpg', 10, Offset(461, 442), Offset(553, 442), Offset(507, 470),
-      Rect.fromLTRB(440, 425, 578, 484), Offset(512, 318), 224),
-  _Body('assets/images/char_lvl_3.jpg', 12, Offset(493, 277), Offset(556, 277), Offset(524, 318),
-      Rect.fromLTRB(462, 252, 575, 335), Offset(510, 172), 168),
-];
+// Sprite harfleri: '#' çizgi, 'o' beyaz, ' ' saydam, diğerleri renk
+const _palette = {
+  '#': _outline,
+  'o': _white,
+  'y': Color(0xFFFFC107),
+  'r': Color(0xFFE53935),
+  'k': Color(0xFF37474F),
+  'p': _blush,
+};
 
-// Sprite kuralları: '#' siyah, 'o' beyaz (alttakini kapatır), ' ' saydam
+// Bölgeler: sonraki öndedir; komşu bölgeyle sınırındaki çizgiyi öndeki çizer
+enum _Part { head, torso, shorts, leg, shoe, arm }
+
+// Ruh hali -> (göz, ağız). Gözler sol göz için; sağ göz aynalanır.
 const _eyes = {
   'dot': ['##', '##'],
-  'happy': [' # ', '# #'],
-  'line': ['###'],
-  'squint': ['##  ', '  ##', '##  '], // sağ göz için aynalanır: > <
+  'happy': [' ## ', '#  #'],
+  'line': ['####'],
+  'squint': ['##  ', '  ##', '##  '],
 };
-
 const _mouths = {
-  'smile': ['#   #', ' ### '],
-  'bigSmile': ['#     #', ' #   # ', '  ###  '],
+  'smile': ['#  #', ' ## '],
+  'bigSmile': ['#    #', ' #  # ', '  ##  '],
   'flat': ['####'],
-  'frown': [' ### ', '#   #'],
-  'o': [' # ', '# #', ' # '],
+  'frown': [' ## ', '#  #'],
+  'o': [' ## ', '#  #', ' ## '],
 };
-
-// ruh hali -> (göz, ağız)
 const _faces = {
   'happy': ('happy', 'bigSmile'),
   'neutral': ('dot', 'smile'),
@@ -91,93 +87,227 @@ const _faces = {
   'sick': ('line', 'frown'),
 };
 
-const _sleepyZ = ['####', '  # ', ' #  ', '####'];
-const _thermometer = ['   ##', '  #o#', ' #o# ', '##   '];
-
-// Şapkalar: genişlik kafa genişliğinin oranı, alt kenar kafa tepesinden ne kadar aşağıda (kafa genişliği oranı)
+// Eşyalar: (sol sütun, üst satır, sprite)
 const _hats = {
-  'crown': (0.55, 0.08, ['#    #    #', '##  ###  ##', '#o##ooo##o#', '#ooooooooo#', '###########']),
-  'pirate': (1.0, 0.12, [
-    '    #######    ',
-    '  ##ooooooo##  ',
-    ' #oooo#o#oooo# ',
-    '#oooooo#oooooo#',
-    ' #oooo#o#oooo# ',
-    '###############',
+  'crown': (12, 0, ['#  ##  #', '#y#yy#y#', '#yyyyyy#', '#yryyry#', '########']),
+  'pirate': (8, 0, [
+    '     ######     ',
+    '   ##kkkkkk##   ',
+    '  #kkkkkkkkkk#  ',
+    ' #kkkkkookkkkk# ',
+    '#kkkkkkkkkkkkkk#',
+    '################',
   ]),
-  'bandana': (0.85, 0.22, ['##############', '#oooo#oo#oooo#', '##############']),
+  'bandana': (9, 5, ['##############  ', '#rrorrrrrorrr###', '##############rr#', '             #rr#']),
 };
-
-// Gözlükler: camların merkezi sprite'ın 3. ve 11. sütununda, gözlerin üstüne oturur
 const _glasses = {
-  'nerd': [' #####   ##### ', '#     ###     #', '#     # #     #', ' #####   ##### '],
-  'matrix': ['###############', '###############', ' #####   ##### ', '  ###     ###  '],
+  'nerd': (10, 8, [' ####  #### ', '##  ####  ##', ' #  #  #  # ', ' ####  #### ']),
+  'matrix': (10, 9, ['############', ' ####  #### ', '  ##    ##  ']),
 };
 
-class _PixelLayers extends CustomPainter {
-  final _Body body;
-  final String mood;
-  final Set<String> spriteKeys;
+const _sleepyZ = ['####', '  # ', ' #  ', '####'];
+const _thermometer = ['   #', '  #r', ' #o ', '#o  '];
 
-  _PixelLayers(this.body, this.mood, this.spriteKeys);
+int _level(Map<String, int> levels, String stat) =>
+    // Takibi hiç açılmamış stat karakteri zayıf göstermesin
+    (levels[stat] ?? 2).clamp(1, 5);
 
-  final _black = Paint()..color = Colors.black;
-  final _white = Paint()..color = Colors.white;
+// Izgarayı üretir: [satır][sütun], null saydam. Test edilebilsin diye widget'tan ayrı.
+List<List<Color?>> drawPablo({required Map<String, int> levels, String? mood, Set<String> items = const {}}) {
+  final legs = _level(levels, 'legs');
+  final strength = _level(levels, 'strength');
+  final energy = _level(levels, 'energy');
+  final eyes = _level(levels, 'eyes');
+  final brain = _level(levels, 'brain');
+  final vitality = _level(levels, 'vitality');
 
-  void _drawSprite(Canvas canvas, List<String> rows, Offset center, double cell, {bool mirror = false}) {
-    final width = rows.map((r) => r.length).reduce((a, b) => a > b ? a : b);
-    final topLeft = center - Offset(width * cell / 2, rows.length * cell / 2);
+  final parts = List.generate(gridHeight, (_) => List<_Part?>.filled(gridWidth, null));
+  void mirrored(int x, int y, _Part part) {
+    parts[y][x] = part;
+    parts[y][gridWidth - 1 - x] = part;
+  }
+
+  // Kafa: elips
+  for (var y = 3; y <= 14; y++) {
+    for (var x = 0; x < 16; x++) {
+      final dx = 16 - (x + 0.5), dy = (y + 0.5) - 9;
+      if (pow(dx / 7.2, 2) + pow(dy / 6, 2) <= 1) mirrored(x, y, _Part.head);
+    }
+  }
+
+  // Gövde: hareketsizlikte göbek çıkar, Güç'le göğüs genişler
+  final belly = (4 - (legs + strength) / 2).round().clamp(0, 3);
+  int halfWidth(int y) {
+    if (y == 15) return 4;
+    final bulge = (belly * sin(pi * (y - 15) / 10)).round();
+    return 5 + bulge + (strength >= 4 && y <= 18 ? 1 : 0);
+  }
+  for (var y = 15; y <= 25; y++) {
+    for (var x = 16 - halfWidth(y); x < 16; x++) {
+      mirrored(x, y, _Part.torso);
+    }
+  }
+
+  // Bacaklar (iç kenarları arasında 2 piksel boşluk), Bacak 4+ baldır
+  final legWidth = const [2, 2, 3, 3, 4][legs - 1];
+  final legLeft = 15 - legWidth;
+  for (var y = 27; y <= 33; y++) {
+    for (var x = legLeft; x <= 14; x++) {
+      mirrored(x, y, _Part.leg);
+    }
+    if (legs >= 4 && (y == 29 || y == 30)) mirrored(legLeft - 1, y, _Part.leg);
+  }
+  for (var y = 34; y <= 35; y++) {
+    for (var x = legLeft - 1; x <= 14; x++) {
+      mirrored(x, y, _Part.shoe);
+    }
+  }
+
+  // Şort: gövdenin altı ve bacakların üstü
+  for (var y = 23; y <= 26; y++) {
+    final half = y == 26 ? max(legWidth + 2, halfWidth(25) - 1) : halfWidth(y);
+    for (var x = 16 - half; x < 16; x++) {
+      mirrored(x, y, _Part.shorts);
+    }
+  }
+
+  // Kollar gövdenin yanından iner, Güç'le kalınlaşır; 4+ pazı
+  final armWidth = const [2, 2, 3, 3, 4][strength - 1];
+  for (var y = 16; y <= 25; y++) {
+    final edge = 16 - halfWidth(min(y, 25));
+    for (var x = edge - armWidth; x < edge; x++) {
+      mirrored(x, y, _Part.arm);
+    }
+    if (strength >= 4 && (y == 18 || y == 19)) mirrored(edge - armWidth - 1, y, _Part.arm);
+  }
+
+  // Ten: Zindelik arttıkça soluk renkten sağlıklı renge; hastayken yeşile çalar
+  var skin = Color.lerp(const Color(0xFFE3D8CC), const Color(0xFFF2B98B), (vitality - 1) / 4)!;
+  if (mood == 'sick') skin = Color.lerp(skin, const Color(0xFFA5D6A7), 0.6)!;
+  Color fill(_Part part) => switch (part) {
+        _Part.shorts => _shorts,
+        _Part.shoe => _shoes,
+        _ => skin,
+      };
+
+  final grid = List.generate(gridHeight, (_) => List<Color?>.filled(gridWidth, null));
+  for (var y = 0; y < gridHeight; y++) {
+    for (var x = 0; x < gridWidth; x++) {
+      final part = parts[y][x];
+      if (part == null) continue;
+      bool isEdge(int nx, int ny) {
+        if (nx < 0 || ny < 0 || nx >= gridWidth || ny >= gridHeight) return true;
+        final other = parts[ny][nx];
+        return other == null || other.index < part.index;
+      }
+      final edge = isEdge(x - 1, y) || isEdge(x + 1, y) || isEdge(x, y - 1) || isEdge(x, y + 1);
+      grid[y][x] = edge ? _outline : fill(part);
+    }
+  }
+
+  void put(int x, int y, Color color) {
+    if (x >= 0 && y >= 0 && x < gridWidth && y < gridHeight) grid[y][x] = color;
+  }
+  void sprite(List<String> rows, int left, int top, {bool mirror = false}) {
     for (var y = 0; y < rows.length; y++) {
       for (var x = 0; x < rows[y].length; x++) {
-        final ch = rows[y][mirror ? rows[y].length - 1 - x : x];
-        if (ch == ' ') continue;
+        final color = _palette[rows[y][mirror ? rows[y].length - 1 - x : x]];
+        if (color != null) put(left + x, top + y, color);
+      }
+    }
+  }
+  // Sprite'ı (cx, cy) noktasına ortalar
+  void centered(List<String> rows, double cx, double cy, {bool mirror = false}) =>
+      sprite(rows, (cx - rows.first.length / 2).round(), (cy - rows.length / 2).round(), mirror: mirror);
+
+  // Güç 4+: göğüs ve karın çizgileri
+  if (strength >= 4) {
+    for (final x in [13, 14]) {
+      put(x, 18, _outline);
+      put(31 - x, 18, _outline);
+    }
+  }
+  if (strength == 5) {
+    for (final y in [20, 22]) {
+      put(15, y, _outline);
+      put(16, y, _outline);
+    }
+  }
+
+  // Yüz
+  final (eyeName, mouthName) = _faces[mood] ?? _faces['neutral']!;
+  final eye = _eyes[eyeName]!;
+  centered(eye, 13, 10);
+  centered(eye, 19, 10, mirror: true);
+  centered(_mouths[mouthName]!, 16, 12.5);
+
+  // Göz statı: düşükse kızarık, yüksekse parlak
+  if (eyes <= 2) {
+    put(11, 10, _redEye);
+    put(20, 10, _redEye);
+  } else if (eyes >= 4 && eyeName == 'dot') {
+    put(12, 9, _white);
+    put(18, 9, _white);
+  }
+  // Enerji: düşükse göz altı morluğu, tamsa iki yanda kıvılcım
+  if (energy <= 2) {
+    for (final x in [12, 13]) {
+      put(x, 11, _eyeBags);
+      put(31 - x, 11, _eyeBags);
+    }
+  } else if (energy == 5) {
+    for (final (x, y) in [(4, 19), (5, 20), (27, 19), (26, 20)]) {
+      put(x, y, _energySpark);
+    }
+  }
+  if (vitality >= 4) {
+    put(11, 12, _blush);
+    put(20, 12, _blush);
+  }
+
+  // Eşyalar (gözlük yüzün, şapka kafanın üstüne)
+  for (final MapEntry(key: name, value: (left, top, rows)) in _glasses.entries) {
+    if (items.contains(name)) sprite(rows, left, top);
+  }
+  for (final MapEntry(key: name, value: (left, top, rows)) in _hats.entries) {
+    if (items.contains(name)) sprite(rows, left, top);
+  }
+
+  // Beyin 3+: kafa çevresinde 1-3 yıldız (üstteki şapka yoksa)
+  final hasHat = _hats.keys.any(items.contains);
+  final stars = [(4, 4), (27, 4), if (!hasHat) (16, 1)].take(max(0, brain - 2));
+  for (final (x, y) in stars) {
+    for (final (dx, dy) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]) {
+      put(x + dx, y + dy, _brainStar);
+    }
+  }
+
+  if (mood == 'tired') centered(_sleepyZ, 27, 8);
+  if (mood == 'sick') sprite(_thermometer, 18, 12);
+  return grid;
+}
+
+class _GridPainter extends CustomPainter {
+  final List<List<Color?>> grid;
+
+  _GridPainter(this.grid);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cell = min(size.width / gridWidth, size.height / gridHeight);
+    final left = (size.width - cell * gridWidth) / 2;
+    final top = (size.height - cell * gridHeight) / 2;
+    final paint = Paint();
+    for (var y = 0; y < gridHeight; y++) {
+      for (var x = 0; x < gridWidth; x++) {
+        final color = grid[y][x];
+        if (color == null) continue;
         // +0.5: komşu kareler arasında ince boşluk kalmasın
-        final rect = Rect.fromLTWH(topLeft.dx + x * cell, topLeft.dy + y * cell, cell + 0.5, cell + 0.5);
-        canvas.drawRect(rect, ch == '#' ? _black : _white);
+        canvas.drawRect(Rect.fromLTWH(left + x * cell, top + y * cell, cell + 0.5, cell + 0.5), paint..color = color);
       }
     }
   }
 
   @override
-  void paint(Canvas canvas, Size size) {
-    canvas.scale(size.width / 1024);
-
-    // 1. Yüz: orijinal yüzü sil, ruh haline göre yenisini çiz
-    final face = _faces[mood] ?? _faces['neutral']!;
-    canvas.drawRect(body.faceRect, _white);
-    final eye = _eyes[face.$1]!;
-    _drawSprite(canvas, eye, body.leftEye, body.unit);
-    _drawSprite(canvas, eye, body.rightEye, body.unit, mirror: true);
-    _drawSprite(canvas, _mouths[face.$2]!, body.mouth, body.unit);
-
-    // 2. Gözlük
-    for (final entry in _glasses.entries) {
-      if (!spriteKeys.contains(entry.key)) continue;
-      final eyeSpan = body.rightEye.dx - body.leftEye.dx;
-      final cell = eyeSpan / 8; // camlar arası 8 sütun
-      final center = Offset((body.leftEye.dx + body.rightEye.dx) / 2, body.leftEye.dy);
-      _drawSprite(canvas, entry.value, center, cell);
-    }
-
-    // 3. Şapka
-    for (final entry in _hats.entries) {
-      if (!spriteKeys.contains(entry.key)) continue;
-      final (widthRatio, dropRatio, rows) = entry.value;
-      final cell = body.headWidth * widthRatio / rows.first.length;
-      final bottom = body.headTop.dy + body.headWidth * dropRatio;
-      _drawSprite(canvas, rows, Offset(body.headTop.dx, bottom - rows.length * cell / 2), cell);
-    }
-
-    // 4. Hastaysa ağzında termometre, uykuluysa kafanın yanında Z
-    if (mood == 'sick') {
-      _drawSprite(canvas, _thermometer, body.mouth + Offset(body.unit * 4, -body.unit), body.unit);
-    }
-    if (mood == 'tired') {
-      _drawSprite(canvas, _sleepyZ, body.headTop + Offset(body.headWidth * 0.6, 0), body.unit);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_PixelLayers old) =>
-      old.body != body || old.mood != mood || old.spriteKeys.length != spriteKeys.length || !old.spriteKeys.containsAll(spriteKeys);
+  bool shouldRepaint(_GridPainter old) => true;
 }
