@@ -18,6 +18,13 @@ model User {
   coinBalance      Int      @default(0)
   totalXp          Float    @default(0)
   level            Int      @default(1)
+
+  // Zorluk modu: EASY, NORMAL, HARD. Değişiklik nextDifficultyFrom gününde geçerli olur (bkz. difficulty.ts)
+  difficulty         String    @default("NORMAL")
+  difficultySince    DateTime  @default(now())
+  nextDifficulty     String?
+  nextDifficultyFrom DateTime?
+
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -40,6 +47,21 @@ model User {
   // Başarımlar (Badges) ve Rekorlar
   badges           UserBadge[]
   personalBests    PersonalBest[]
+
+  focusSessions    FocusSession[]
+}
+
+// Odak sayacı seansları: süre sunucunun saatiyle ölçülür
+model FocusSession {
+  id             String    @id @default(uuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plannedMinutes Int
+  startedAt      DateTime  @default(now())
+  finishedAt     DateTime? // null ise seans devam ediyor
+  minutes        Int?      // sunucunun hesapladığı, kayda eklenen süre
+
+  @@index([userId, finishedAt])
 }
 
 // Karakterin bacak, zeka gibi statülerini tutar
@@ -63,6 +85,7 @@ model TrackingEntry {
   type           String   // Örn: 'steps', 'water'
   value          Float
   date           DateTime // Günün 00:00'a yuvarlanmış tarihi (Sadece gün bazlı takip için)
+  source         String   @default("manual") // sensor, manual, timer (sadece sunucu yazar)
   createdAt      DateTime @default(now())
 
   @@unique([userId, type, date]) // Bir kullanıcının bir günde sadece 1 adet "adım" toplam verisi olabilir
@@ -75,7 +98,7 @@ model TrackingSetting {
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   type           String   // Örn: 'steps'
   isEnabled      Boolean  @default(true)
-  dailyGoal      Float?   // Örn: 10000 adım
+  dailyGoal      Float?   // Elle yazılan hedef; null ise otomatik (bkz. goals.ts)
 
   @@unique([userId, type])
 }
@@ -95,12 +118,10 @@ model ClanMember {
   id       String   @id @default(uuid())
   clanId   String
   clan     Clan     @relation(fields: [clanId], references: [id], onDelete: Cascade)
-  userId   String
+  userId   String   @unique // Bir kullanıcı aynı anda sadece bir klanda olabilir
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   role     String   @default("MEMBER") // ADMIN, MEMBER
   joinedAt DateTime @default(now())
-
-  @@unique([clanId, userId]) // Bir kullanıcı aynı klana iki kez katılamaz
 }
 
 model Friendship {
@@ -119,6 +140,8 @@ model Friendship {
 
 enum QuestType {
   DAILY
+  WEEKLY
+  MONTHLY
   CHALLENGE
   STREAK
   RECOVERY
@@ -141,6 +164,7 @@ model Quest {
   description  String
   type         QuestType   @default(DAILY)
   statType     StatType    @default(GENERAL)
+  trackingType String?     // steps, focus... BALANCE görevinde null (birden çok takip)
   difficulty   Int         @default(1)
   targetValue  Float       
   coinReward   Int         @default(10)
@@ -161,6 +185,7 @@ model UserQuest {
   status      String    @default("ACTIVE") // ACTIVE, COMPLETED, FAILED
   assignedAt  DateTime  @default(now())
   completedAt DateTime?
+  endDate     DateTime? // Görevin bitiş tarihi (Günlükse gün sonu, haftalıksa hafta sonu vb.)
 
   @@unique([userId, questId, status]) // Aynı görev aktifken tekrar alınamaz
 }

@@ -1,6 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../trackers/tracker_info.dart';
 import '../providers/quests_provider.dart';
+
+const _typeLabels = {
+  'DAILY': 'Günlük',
+  'WEEKLY': 'Haftalık',
+  'MONTHLY': 'Aylık',
+  'RECOVERY': 'Toparlanma',
+  'STREAK': 'Seri',
+  'BALANCE': 'Denge',
+  'CHALLENGE': 'Meydan Okuma',
+};
 
 class QuestsScreen extends ConsumerWidget {
   const QuestsScreen({Key? key}) : super(key: key);
@@ -9,68 +20,90 @@ class QuestsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final questsState = ref.watch(questsProvider);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        title: const Text('Görevler', style: TextStyle(fontWeight: FontWeight.bold)),
-        elevation: 0,
-        backgroundColor: Colors.transparent,
-      ),
-      body: questsState.isLoading 
-        ? const Center(child: CircularProgressIndicator())
-        : RefreshIndicator(
-            onRefresh: () => ref.read(questsProvider.notifier).fetchQuests(),
-            child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        appBar: AppBar(
+          title: const Text('Görevler', style: TextStyle(fontWeight: FontWeight.bold)),
+          elevation: 0,
+          backgroundColor: Colors.transparent,
+          bottom: TabBar(
+            labelColor: theme.primaryColor,
+            unselectedLabelColor: Colors.grey,
+            indicatorColor: theme.primaryColor,
+            tabs: const [
+              Tab(text: 'Aktif Görevler'),
+              Tab(text: 'Geçmiş & Tamamlananlar'),
+            ],
+          ),
+        ),
+        body: questsState.isLoading 
+          ? const Center(child: CircularProgressIndicator())
+          : TabBarView(
               children: [
-                Text('Aktif Görevlerim', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: theme.primaryColor)),
-                const SizedBox(height: 16),
-                Builder(
-                  builder: (context) {
-                    final activeQuests = questsState.myQuests.where((q) => q['status'] != 'COMPLETED').toList();
-                    final completedQuests = questsState.myQuests.where((q) => q['status'] == 'COMPLETED').toList();
+                // Aktif Görevler Tab
+                RefreshIndicator(
+                  onRefresh: () => ref.read(questsProvider.notifier).fetchQuests(),
+                  child: Builder(
+                    builder: (context) {
+                      final activeQuests = questsState.myQuests.where((q) => q['status'] != 'COMPLETED').toList();
+                      
+                      if (activeQuests.isEmpty) {
+                        return ListView(
+                          padding: const EdgeInsets.all(32.0),
+                          children: [
+                            const SizedBox(height: 64),
+                            Icon(Icons.assignment_outlined, size: 64, color: Colors.grey.shade400),
+                            const SizedBox(height: 16),
+                            const Center(child: Text('Şu an aktif bir görevin yok.', style: TextStyle(color: Colors.grey, fontSize: 16))),
+                          ],
+                        );
+                      }
 
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (activeQuests.isEmpty && completedQuests.isEmpty)
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(32.0),
-                              child: Column(
-                                children: [
-                                  Icon(Icons.assignment_outlined, size: 64, color: Colors.grey.shade400),
-                                  const SizedBox(height: 16),
-                                  const Text('Şu an aktif bir görevin yok.', style: TextStyle(color: Colors.grey, fontSize: 16)),
-                                ],
-                              ),
-                            ),
-                          ),
+                      return ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                        itemCount: activeQuests.length,
+                        itemBuilder: (context, index) {
+                          return _buildQuestCard(context, ref, theme, activeQuests[index]);
+                        },
+                      );
+                    }
+                  ),
+                ),
+                // Tamamlananlar Tab
+                RefreshIndicator(
+                  onRefresh: () => ref.read(questsProvider.notifier).fetchQuests(),
+                  child: Builder(
+                    builder: (context) {
+                      final completedQuests = questsState.myQuests.where((q) => q['status'] == 'COMPLETED').toList();
+                      
+                      if (completedQuests.isEmpty) {
+                        return ListView(
+                          padding: const EdgeInsets.all(32.0),
+                          children: [
+                            const SizedBox(height: 64),
+                            Icon(Icons.history, size: 64, color: Colors.grey.shade400),
+                            const SizedBox(height: 16),
+                            const Center(child: Text('Henüz tamamlanmış bir görev yok.', style: TextStyle(color: Colors.grey, fontSize: 16))),
+                          ],
+                        );
+                      }
 
-                        if (activeQuests.isNotEmpty) ...[
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
-                            child: Text('Aktif Görevler', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                          ),
-                          ...activeQuests.map((uq) => _buildQuestCard(context, ref, theme, uq)),
-                        ],
-
-                        if (completedQuests.isNotEmpty) ...[
-                          const Padding(
-                            padding: EdgeInsets.only(top: 24.0, bottom: 8.0, left: 4.0, right: 4.0),
-                            child: Text('Tamamlananlar', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.grey)),
-                          ),
-                          ...completedQuests.map((uq) => _buildQuestCard(context, ref, theme, uq)),
-                        ],
-                      ],
-                    );
-                  }
+                      return ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                        itemCount: completedQuests.length,
+                        itemBuilder: (context, index) {
+                          return _buildQuestCard(context, ref, theme, completedQuests[index]);
+                        },
+                      );
+                    }
+                  ),
                 ),
               ],
             ),
-          ),
+      ),
     );
   }
 
@@ -80,22 +113,12 @@ class QuestsScreen extends ConsumerWidget {
     final isCompleted = uq['status'] == 'COMPLETED';
     final isReady = uq['status'] == 'READY';
     final isActive = uq['status'] == 'ACTIVE';
+    final progress = uq['progress'];
 
-    Color typeColor = Colors.purpleAccent;
-    IconData typeIcon = Icons.star;
-    if (quest['statType'] == 'LEGS') {
-      typeColor = Colors.teal;
-      typeIcon = Icons.directions_walk;
-    } else if (quest['statType'] == 'BRAIN') {
-      typeColor = Colors.orange;
-      typeIcon = Icons.psychology;
-    } else if (quest['statType'] == 'ENERGY') {
-      typeColor = Colors.blue;
-      typeIcon = Icons.bedtime;
-    } else if (quest['statType'] == 'EYES') {
-      typeColor = Colors.green;
-      typeIcon = Icons.remove_red_eye;
-    }
+    final info = trackerInfos[quest['trackingType']];
+    final typeColor = info?.color ?? Colors.purpleAccent;
+    final typeIcon = info?.icon ?? Icons.star;
+    final typeLabel = _typeLabels[quest['type']] ?? 'Görev';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -132,14 +155,28 @@ class QuestsScreen extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        quest['title'], 
-                        style: TextStyle(
-                          fontSize: 16, 
-                          fontWeight: FontWeight.bold,
-                          decoration: isCompleted ? TextDecoration.lineThrough : null,
-                          color: isCompleted ? Colors.green : (isReady ? Colors.orange : null)
-                        )
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              quest['title'], 
+                              style: TextStyle(
+                                fontSize: 16, 
+                                fontWeight: FontWeight.bold,
+                                decoration: isCompleted ? TextDecoration.lineThrough : null,
+                                color: isCompleted ? Colors.green : (isReady ? Colors.orange : null)
+                              )
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: theme.primaryColor.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(typeLabel, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: theme.primaryColor)),
+                          )
+                        ],
                       ),
                       const SizedBox(height: 4),
                       Text(
@@ -149,11 +186,48 @@ class QuestsScreen extends ConsumerWidget {
                           color: isDark ? Colors.grey.shade400 : Colors.grey.shade700
                         )
                       ),
+                      if (uq['endDate'] != null && !isCompleted)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4.0),
+                          child: Builder(
+                            builder: (context) {
+                              final DateTime date = DateTime.parse(uq['endDate']).toLocal();
+                              final String formattedDate = "${date.day.toString().padLeft(2, '0')}.${date.month.toString().padLeft(2, '0')}.${date.year.toString().substring(2)}";
+                              return Text(
+                                "Bitiş: $formattedDate",
+                                style: const TextStyle(fontSize: 11, color: Colors.redAccent, fontWeight: FontWeight.bold),
+                              );
+                            }
+                          )
+                        )
                     ],
                   ),
                 ),
               ],
             ),
+            if (isActive && progress != null) ...[
+              const SizedBox(height: 12),
+              Semantics(
+                label: 'İlerleme',
+                value: '${formatAmount(progress['value'])} / ${formatAmount(progress['target'])}',
+                child: LinearProgressIndicator(
+                  value: (progress['value'] / progress['target']).clamp(0.0, 1.0).toDouble(),
+                  minHeight: 6,
+                  borderRadius: BorderRadius.circular(4),
+                  color: typeColor,
+                  backgroundColor: typeColor.withOpacity(0.15),
+                ),
+              ),
+              const SizedBox(height: 4),
+              ExcludeSemantics(
+                child: Text(
+                  // Ekran süresi görevi gün bitince sonuçlanır
+                  '${formatAmount(progress['value'])} / ${formatAmount(progress['target'])}'
+                  '${quest['trackingType'] == 'screenTime' ? ' (gün bitince sonuçlanır)' : ''}',
+                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -205,14 +279,10 @@ class QuestsScreen extends ConsumerWidget {
                   )
                 else if (isReady)
                   ElevatedButton(
-                    onPressed: () {
-                      ref.read(questsProvider.notifier).completeQuest(uq['id']);
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                        content: Text(quest['rewardItem'] != null 
-                            ? 'Tebrikler! +${quest['coinReward']} Coin, +${quest['xpReward']} XP ve "${quest['rewardItem']['name']}" kazandınız!' 
-                            : 'Tebrikler! +${quest['coinReward']} Coin ve +${quest['xpReward']} XP kazandınız! 🪙'),
-                        backgroundColor: Colors.orange,
-                      ));
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      final message = await ref.read(questsProvider.notifier).completeQuest(uq['id']);
+                      messenger.showSnackBar(SnackBar(content: Text(message), backgroundColor: Colors.orange));
                     },
                     style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0)),
                     child: const Text('Ödülü Al', style: TextStyle(fontWeight: FontWeight.bold)),

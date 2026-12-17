@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/app_clock.dart';
 import '../../../core/services/health_service.dart';
 import '../../../core/services/app_usage_service.dart';
 import '../../../core/network/api_client.dart';
@@ -7,6 +9,10 @@ import '../../auth/providers/auth_provider.dart';
 import '../../store/providers/store_provider.dart';
 import '../../quests/providers/quests_provider.dart';
 import '../../store/presentation/store_screen.dart';
+import '../../character/presentation/pablo_avatar.dart';
+import '../../focus/presentation/focus_timer_screen.dart';
+import '../../trackers/providers/trackers_provider.dart';
+import '../../trackers/tracker_info.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({Key? key}) : super(key: key);
@@ -15,116 +21,157 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends ConsumerState<HomeScreen> {
-  int _todaySteps = 0;
-  num _todayFocus = 0;
-  num _todaySleep = 0;
-  num _todayScreenTime = 0;
+class _HomeScreenState extends ConsumerState<HomeScreen> with WidgetsBindingObserver {
+  Map<String, num> _today = {}; // takip türü -> bugünkü değer
+  num _todayXp = 0;
 
-  int _virtualDaysOffset = 0;
-  DateTime get _currentVirtualDate => DateTime.now().add(Duration(days: _virtualDaysOffset));
-  
-  // 4 Farklı Karakter Seviyesi
-  int _legsLevel = 1;
-  int _energyLevel = 1;
-  int _eyesLevel = 1;
-  int _brainLevel = 1;
-  
+  // app_usage izin yoksa her çağrıda Ayarlar'ı açıyor; izin görülene kadar oturumda en fazla 2 kez dene
+  int _screenTimeTries = 0;
+  bool _screenTimeGranted = false;
+  // İzin ekranından dönüş "resumed" tetikler; açılıştaki senkronla üst üste binmesin
+  bool _isSyncing = false;
+  bool _pastDaysSynced = false;
+  // Telefondan gelen türlerde elle giriş gizlenir
+  Set<String> _sensorTypes = {};
+  // Sunucunun hesapladığı ruh hali: {code, message}
+  Map? _mood;
+
+  Map<String, int> _levels = {}; // stat -> seviye
+
   bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initData();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Uygulamaya geri dönülünce adımlar artmış olabilir
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _syncSensors();
+    }
+  }
+
+  // Açık takipleri telefondan okuyup sunucuya yazar (gün atlatılmadıysa), sonra ekranı yeniler
+  Future<void> _syncSensors() async {
+    if (_isSyncing) return;
+    _isSyncing = true;
+    try {
+      final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      if (isAndroid && AppClock.offsetDays == 0) {
+        final trackers = ref.read(trackersProvider);
+        final types = trackers.enabled.map((t) => t['type'] as String).toList();
+        await HealthService.requestPermissions(types);
+
+        // Dün uygulama son kapandıktan sonraki veri kaybolmasın: açılışta önceki 2 gün de tamamlanır
+        final now = DateTime.now();
+        for (var ago = 0; ago <= (_pastDaysSynced ? 0 : 2); ago++) {
+          final day = DateTime(now.year, now.month, now.day - ago);
+          for (final type in types) {
+            if (type != 'screenTime') {
+              final value = await HealthService.read(type, day);
+              if (value > 0) await _postEntry(type, value, source: 'sensor', day: AppClock.dayStr(day));
+            }
+          }
+          // İzin yokken her deneme Ayarlar'ı açar: geçmiş günler sadece izin görüldüyse
+          if (types.contains('screenTime') && (ago == 0 || _screenTimeGranted)) await _syncScreenTime(day);
+        }
+        _pastDaysSynced = true;
+      }
+    } finally {
+      _isSyncing = false;
+    }
+    if (mounted) await _refreshAll();
+  }
+
+  Future<void> _syncScreenTime(DateTime day) async {
+    if (!_screenTimeGranted && _screenTimeTries >= 2) return;
+    _screenTimeTries++;
+    final hours = await AppUsageService.getScreenTime(day);
+    if (hours > 0) {
+      _screenTimeGranted = true;
+      await _postEntry('screenTime', hours, source: 'sensor', day: AppClock.dayStr(day));
+    }
+  }
+
+  // Veri değişince hedefler, görevler, XP ve ruh hali de değişebilir
+  Future<void> _refreshAll() async {
+    ref.read(storeProvider.notifier).fetchStoreData();
+    ref.read(questsProvider.notifier).fetchQuests();
+    await ref.read(trackersProvider.notifier).refresh();
+    await _fetchTodayEntries();
   }
 
   Future<void> _initData() async {
     try {
       // initState sırasında (widget tree build olurken) provider state'ini doğrudan değiştirmek hataya yol açar, bu yüzden Future.microtask kullanıyoruz.
-      Future.microtask(() => ref.read(storeProvider.notifier).fetchStoreData());
-      
-      await _fetchCharacterStats();
-      await _fetchTodayEntries();
+      await Future.microtask(_refreshAll);
     } catch (e) {
-      print("Init Data genel hatası: \$e");
+      print("Init Data genel hatası: $e");
     } finally {
       if (mounted) {
         setState(() { _isLoading = false; });
       }
     }
+    // İzin ekranları yükleme ekranını bekletmesin diye ekran açıldıktan sonra
+    if (mounted) await _syncSensors();
   }
 
   Future<void> _fetchTodayEntries() async {
     try {
-      final dateStr = _currentVirtualDate.toIso8601String();
-      final entriesResponse = await ApiClient.dio.get('/tracking/entries/today', queryParameters: {'date': dateStr});
+      final entriesResponse = await ApiClient.dio.get('/tracking/entries/today', queryParameters: {'date': AppClock.today});
       final entries = entriesResponse.data as List;
       
-      num getValue(String t) {
-        final entry = entries.firstWhere((e) => e['type'] == t, orElse: () => null);
-        return entry != null ? entry['value'] : 0;
-      }
-
       if (mounted) {
         setState(() {
-          _todaySteps = getValue('steps').toInt();
-          _todayFocus = getValue('focus');
-          _todaySleep = getValue('sleep');
-          _todayScreenTime = getValue('screenTime');
+          _today = {for (final e in entries) e['type']: e['value']};
+          // XP sunucuda hesaplanıyor, burada sadece topluyoruz
+          _todayXp = entries.fold<num>(0, (sum, e) => sum + (e['xp'] ?? 0));
+          _sensorTypes = {for (final e in entries) if (e['source'] == 'sensor') e['type']};
         });
       }
     } catch (e) {
       print("Bugünün verileri alınamadı: $e");
     }
+    // Ruh hali ve statlar bugünkü veriye bağlı, birlikte yenilenir
+    await _fetchCharacterStats();
   }
 
-  double _calculateDailyXp() {
-    double stepsXp = (_todaySteps / 12000) * 500;
-    double focusXp = (_todayFocus / 120) * 500;
-    
-    double s = _todaySleep > 9 ? 9 : _todaySleep.toDouble();
-    double sleepXp = (s / 8) * 500;
-    
-    double sc = ((8 - _todayScreenTime) / 8) * 500;
-    double screenXp = sc < 0 ? 0 : sc;
-
-    return stepsXp + focusXp + sleepXp + screenXp;
-  }
-
-  Future<void> _syncEntryToBackend(String type, num value) async {
+  // Başarılıysa null, değilse kullanıcıya gösterilecek hata mesajını döndürür
+  Future<String?> _postEntry(String type, num value, {String source = 'manual', String? day}) async {
     try {
       await ApiClient.dio.post('/tracking/entry', data: {
         'type': type,
         'value': value,
-        'date': _currentVirtualDate.toIso8601String(),
+        'date': day ?? AppClock.today,
+        'source': source,
       });
-      // Veri güncellendiğinde global XP'yi de yenilemek için store'u fetch et
-      ref.read(storeProvider.notifier).fetchStoreData();
-      
-      // Aynı zamanda backend'de quest'ler tamamlanmış olabilir, quest havuzunu da yenile!
-      ref.read(questsProvider.notifier).fetchQuests();
+      return null;
     } catch (e) {
       print("$type senkronizasyon hatası: $e");
+      return ApiClient.errorMessage(e);
     }
   }
 
   Future<void> _fetchCharacterStats() async {
     try {
-      final response = await ApiClient.dio.get('/tracking/profile');
+      final response = await ApiClient.dio.get('/tracking/profile', queryParameters: {'date': AppClock.today});
       final profile = response.data;
       final stats = profile['stats'] as List;
       
-      int getLevel(String type) {
-        final stat = stats.firstWhere((s) => s['statType'] == type, orElse: () => {'level': 0});
-        return stat['level'];
-      }
-      
       if (mounted) {
         setState(() {
-          _legsLevel = getLevel('legs');
-          _energyLevel = getLevel('energy');
-          _eyesLevel = getLevel('eyes');
-          _brainLevel = getLevel('brain');
+          _levels = {for (final s in stats) s['statType']: s['level']};
+          _mood = profile['mood'];
         });
       }
     } catch (e) {
@@ -150,16 +197,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('İptal')),
           ElevatedButton(
             onPressed: () async {
-              final val = num.tryParse(controller.text) ?? 0;
+              final val = num.tryParse(controller.text.replaceAll(',', '.')) ?? 0;
               if (val > 0) {
-                await _syncEntryToBackend(type, val);
-                if (mounted) {
-                  setState(() {
-                    if (type == 'steps') _todaySteps = val.toInt();
-                    if (type == 'focus') _todayFocus = val;
-                    if (type == 'sleep') _todaySleep = val;
-                    if (type == 'screenTime') _todayScreenTime = val;
-                  });
+                // Odak elle girişi, sayacın kaydettiği süreyi silmesin diye günün toplamına eklenir
+                final error = await _postEntry(type, type == 'focus' ? (_today['focus'] ?? 0) + val : val);
+                if (!context.mounted) return;
+                if (error != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+                  return;
+                }
+                await _refreshAll();
+                if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kayıt başarılı!')));
                   Navigator.pop(context);
                 }
@@ -173,6 +221,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   void _showAddMenu() {
+    final trackers = ref.read(trackersProvider);
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -181,48 +230,81 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       builder: (context) => SafeArea(
         child: Wrap(
           children: [
-            ListTile(
-              leading: const Icon(Icons.directions_walk, color: Colors.green),
-              title: const Text('Adım Ekle'),
-              onTap: () {
-                Navigator.pop(context);
-                _showManualEntryDialog('Adım Sayısı', 'Kaç adım attın?', 'adım', 'steps');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.timer, color: Colors.orange),
-              title: const Text('Odaklanma Süresi Ekle'),
-              onTap: () {
-                Navigator.pop(context);
-                _showManualEntryDialog('Odaklanma Süresi', 'Kaç dakika çalıştın?', 'dk', 'focus');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.bedtime, color: Colors.blue),
-              title: const Text('Uyku Süresi Ekle'),
-              onTap: () {
-                Navigator.pop(context);
-                _showManualEntryDialog('Uyku Süresi', 'Dün gece kaç saat uyudun?', 'saat', 'sleep');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.phone_android, color: Colors.purple),
-              title: const Text('Ekran Süresi Ekle'),
-              onTap: () {
-                Navigator.pop(context);
-                _showManualEntryDialog('Ekran Süresi', 'Kaç saat telefona baktın?', 'saat', 'screenTime');
-              },
-            ),
+            // Adım ve ekran süresi telefondan otomatik geliyor; elle giriş sadece debug/emülatör için
+            if (kDebugMode)
+              ListTile(
+                leading: const Icon(Icons.directions_walk, color: Colors.green),
+                title: const Text('Adım Ekle (Test)'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showManualEntryDialog('Adım Sayısı', 'Kaç adım attın?', 'adım', 'steps');
+                },
+              ),
+            if (trackers.isEnabled('focus')) ...[
+              ListTile(
+                leading: const Icon(Icons.timer, color: Colors.orange),
+                title: const Text('Odak Sayacı Başlat'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _openFocusTimer();
+                },
+              ),
+              // Telefonsuz çalışma (kütüphane vb.) için; sayaçla birlikte günün toplamına eklenir
+              ListTile(
+                leading: const Icon(Icons.edit_note, color: Colors.orange),
+                title: const Text('Odak Süresi Ekle (elle)'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showManualEntryDialog('Odak Süresi', 'Kaç dakika eklensin?', 'dk', 'focus');
+                },
+              ),
+            ],
+            // Su kartına dokunmak bir bardak ekler; burası yanlış dokunuşu düzeltmek için
+            if (trackers.isEnabled('water') && !_sensorTypes.contains('water'))
+              ListTile(
+                leading: const Icon(Icons.water_drop, color: Colors.lightBlue),
+                title: const Text('Su Toplamını Düzelt'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showManualEntryDialog('Su', 'Bugün toplam kaç bardak içtin?', 'bardak', 'water');
+                },
+              ),
+            if (trackers.isEnabled('sleep') && !_sensorTypes.contains('sleep'))
+              ListTile(
+                leading: const Icon(Icons.bedtime, color: Colors.blue),
+                title: const Text('Uyku Süresi Ekle'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showManualEntryDialog('Uyku Süresi', 'Dün gece kaç saat uyudun?', 'saat', 'sleep');
+                },
+              ),
+            if (kDebugMode)
+              ListTile(
+                leading: const Icon(Icons.phone_android, color: Colors.purple),
+                title: const Text('Ekran Süresi Ekle (Test)'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showManualEntryDialog('Ekran Süresi', 'Kaç saat telefona baktın?', 'saat', 'screenTime');
+                },
+              ),
           ],
         ),
       ),
     );
   }
 
-  String get _characterAsset {
-    if (_legsLevel < 2) return 'assets/images/char_lvl_1.jpg';
-    if (_legsLevel == 2) return 'assets/images/char_lvl_2.jpg';
-    return 'assets/images/char_lvl_3.jpg';
+  Future<void> _openFocusTimer() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const FocusTimerScreen()));
+    if (mounted) await _refreshAll();
+  }
+
+  Future<void> _addGlass() async {
+    final total = (_today['water'] ?? 0) + 1;
+    setState(() => _today = {..._today, 'water': total}); // art arda dokunuşlar birbirini ezmesin
+    final error = await _postEntry('water', total);
+    if (!mounted) return;
+    if (error != null) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+    await _refreshAll();
   }
 
   Widget _buildStatBadge(IconData icon, String label, int level, Color color) {
@@ -239,18 +321,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
-  Widget _buildEquippedItems(WidgetRef ref) {
-    final inventory = ref.watch(storeProvider).inventory;
-    final equipped = inventory.where((i) => i['isEquipped'] == true).toList();
-    if (equipped.isEmpty) return const SizedBox();
-    
+  // Şapka/gözlük karakterin üstünde çiziliyor; görseli olmayanlar (unvanlar) etiket olarak kalır
+  Widget _buildEquippedTitles(List equipped) {
+    final titles = equipped.where((e) => e['item']['assetUrl'] == null).toList();
+    if (titles.isEmpty) return const SizedBox();
+
     return Column(
       children: [
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           alignment: WrapAlignment.center,
-          children: equipped.map((e) {
+          children: titles.map((e) {
             final item = e['item'];
             return Chip(
               label: Text(item['name'], style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
@@ -270,31 +352,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         builder: (_) => const Center(child: CircularProgressIndicator())
       );
       
-      // 1. Önce backend'e günü hesaplatıyoruz
-      await ApiClient.dio.post('/tracking/simulate-day', data: {
-        'date': _currentVirtualDate.toIso8601String()
-      });
-      
-      // 2. Gün atlıyoruz
+      // 1. Önce lokalde gün atlıyoruz
       setState(() {
-        _virtualDaysOffset++;
-        _todaySteps = 0;
-        _todayFocus = 0;
-        _todaySleep = 0;
-        _todayScreenTime = 0;
+        AppClock.offsetDays++;
+        _today = {};
+      });
+
+      // 2. Yeni tarihi backend'e gönderiyoruz
+      await ApiClient.dio.post('/tracking/simulate-day', data: {
+        'date': AppClock.now.toIso8601String()
       });
       
-      // 3. Yeni statüleri çekiyoruz
-      await _fetchCharacterStats();
-      
-      // 4. Store'u ve global XP'yi yenile
-      ref.read(storeProvider.notifier).fetchStoreData();
-      ref.read(questsProvider.notifier).fetchQuests();
-      
+      // 3. Yeni günün verilerini, hedeflerini ve görevlerini çekiyoruz
+      await _refreshAll();
+
       if (mounted) {
         Navigator.pop(context); // close dialog
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Gün atlatıldı! Yeni tarih: ${_currentVirtualDate.toString().split(' ')[0]}'),
+          content: Text('Gün atlatıldı! Yeni tarih: ${AppClock.today}'),
         ));
       }
     } catch (e) {
@@ -309,15 +384,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
+    final trackers = ref.watch(trackersProvider).enabled.where((t) => trackerInfos.containsKey(t['type'])).toList();
+    // Ayarlardan yeni takip açılınca izni istenip verisi hemen okunsun
+    ref.listen(
+      trackersProvider.select((s) => s.enabled.map((t) => t['type']).join(',')),
+      (_, __) => _syncSensors(),
+    );
+    final equipped = ref.watch(storeProvider).inventory.where((i) => i['isEquipped'] == true).toList();
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Pablo'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.fast_forward, color: Colors.greenAccent),
-            tooltip: 'Gün Atlat (Test)',
-            onPressed: _simulateDay,
-          ),
+          if (kDebugMode)
+            IconButton(
+              icon: const Icon(Icons.fast_forward, color: Colors.greenAccent),
+              tooltip: 'Gün Atlat (Test)',
+              onPressed: _simulateDay,
+            ),
           ActionChip(
             avatar: const Text('🪙'),
             label: Text('${ref.watch(storeProvider).coinBalance}', style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -339,10 +423,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         label: const Text('Veri Ekle'),
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 12.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: RefreshIndicator(
+          onRefresh: _syncSensors,
+          child: ListView(
+            // Alt boşluk: "Veri Ekle" düğmesi son kartı örtmesin
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 88),
             children: [
               // --- Karakter ve Yeni Statüler Alanı ---
               Container(
@@ -364,22 +449,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       style: TextStyle(fontSize: 14, color: Colors.grey.shade600, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 12),
-                    Image.asset(
-                      _characterAsset,
-                      height: 120,
-                      fit: BoxFit.contain,
+                    PabloAvatar(
+                      levels: _levels,
+                      mood: _mood?['code'],
+                      equippedItems: equipped,
+                      size: 120,
                     ),
+                    if (_mood != null)
+                      Text(
+                        _mood!['message'],
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey.shade700),
+                      ),
                     // Kuşanılan Eşyalar
-                    _buildEquippedItems(ref),
+                    _buildEquippedTitles(equipped),
                     
                     const Divider(height: 32),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    Wrap(
+                      alignment: WrapAlignment.spaceEvenly,
+                      spacing: 16,
+                      runSpacing: 8,
                       children: [
-                        _buildStatBadge(Icons.directions_walk, 'Bacak', _legsLevel, Colors.teal),
-                        _buildStatBadge(Icons.bedtime, 'Enerji', _energyLevel, Colors.blue),
-                        _buildStatBadge(Icons.remove_red_eye, 'Göz', _eyesLevel, Colors.green),
-                        _buildStatBadge(Icons.psychology, 'Beyin', _brainLevel, Colors.orange),
+                        for (final info in trackers.map((t) => trackerInfos[t['type']]!))
+                          _buildStatBadge(info.icon, info.statLabel, _levels[info.statType] ?? 1, info.color),
                       ],
                     )
                   ],
@@ -390,45 +482,40 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Günlük Performans', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  const Expanded(child: Text('Günlük Performans', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
                       color: Colors.amber.shade100,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Text('+${_calculateDailyXp().toInt()} XP', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
+                    child: Text('+${_todayXp.toInt()} XP', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
                   )
                 ],
               ),
               const SizedBox(height: 12),
               
               // --- Takip Edilen Veriler ---
-              Expanded(
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Expanded(child: _buildTrackerCard('Adım', _todaySteps, 10000, 'adım', Colors.greenAccent)),
-                          const SizedBox(width: 16),
-                          Expanded(child: _buildTrackerCard('Odak', _todayFocus, 120, 'dk', Colors.orangeAccent)),
-                        ],
-                      ),
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 16,
+                crossAxisSpacing: 16,
+                childAspectRatio: 1.4,
+                children: [
+                  for (final t in trackers)
+                    _buildTrackerCard(
+                      trackerInfos[t['type']]!,
+                      _today[t['type']] ?? 0,
+                      t['goal'],
+                      isReverse: t['type'] == 'screenTime',
+                      onTap: t['type'] == 'focus'
+                          ? _openFocusTimer
+                          : (t['type'] == 'water' && !_sensorTypes.contains('water') ? _addGlass : null),
                     ),
-                    const SizedBox(height: 16),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Expanded(child: _buildTrackerCard('Uyku', _todaySleep, 8, 'saat', Colors.blueAccent)),
-                          const SizedBox(width: 16),
-                          Expanded(child: _buildTrackerCard('Ekran', _todayScreenTime, 4, 'saat', Colors.purpleAccent, isReverse: true)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              )
+                ],
+              ),
             ],
           ),
         ),
@@ -436,21 +523,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
-  Widget _buildTrackerCard(String title, num value, num target, String unit, Color color, {bool isReverse = false}) {
-    double progress;
-    if (target > 0) {
-      if (isReverse) {
-        // Ekran süresi için hedef 4 saat, azsa iyi, çoksa kötü. Biz progressi doluluk olarak değil uyarı olarak verebiliriz
-        // Ya da basitçe doluluk oranı (0 ile 1 arası). 4 saati geçince %100 dolar.
-        progress = (value / target).clamp(0.0, 1.0).toDouble();
-      } else {
-        progress = (value / target).clamp(0.0, 1.0).toDouble();
-      }
-    } else {
-      progress = 0;
-    }
+  Widget _buildTrackerCard(TrackerInfo info, num value, num target, {bool isReverse = false, VoidCallback? onTap}) {
+    final progress = target > 0 ? (value / target).clamp(0.0, 1.0).toDouble() : 0.0;
 
-    return Container(
+    final card = Container(
       padding: const EdgeInsets.all(8), // Reduced from 12
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
@@ -462,7 +538,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          Text(info.label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
           const SizedBox(height: 4), // Reduced from 8
           Expanded(
             child: Stack(
@@ -475,15 +551,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     value: progress,
                     strokeWidth: 6,
                     backgroundColor: Colors.grey.withOpacity(0.2),
-                    color: (isReverse && progress == 1.0) ? Colors.redAccent : color,
+                    color: (isReverse && value > target) ? Colors.redAccent : info.color,
                   ),
                 ),
                 Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(value.toStringAsFixed(value is int || value == value.roundToDouble() ? 0 : 1), 
+                    Text(formatAmount(isReverse ? (value * 10).round() / 10 : value),
                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                    Text('/ $target', style: TextStyle(color: Colors.grey.shade500, fontSize: 9)),
+                    Text('/ ${formatAmount(target)}', style: TextStyle(color: Colors.grey.shade500, fontSize: 9)),
                   ],
                 ),
               ],
@@ -492,5 +568,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ],
       ),
     );
+    if (onTap == null) return card;
+    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(20), child: card);
   }
 }

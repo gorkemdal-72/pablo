@@ -37,28 +37,37 @@ class ClanNotifier extends Notifier<ClanState> {
     }
   }
 
-  Future<bool> createClan(String name, String description) async {
-    try {
-      await ApiClient.dio.post('/clans', data: {
-        'name': name,
-        'description': description
-      });
-      await fetchMyClan();
-      return true;
-    } catch (e) {
-      print("Klan oluşturma hatası: $e");
-      return false;
-    }
+  Future<List> searchClans(String search) async {
+    final response = await ApiClient.dio.get('/clans', queryParameters: {
+      if (search.isNotEmpty) 'search': search,
+    });
+    return response.data as List;
   }
 
-  Future<bool> joinClan(String clanId) async {
+  // Aşağıdakiler başarılıysa null, değilse kullanıcıya gösterilecek hata mesajını döndürür
+  Future<String?> createClan(String name, String description) async {
+    return _run(() => ApiClient.dio.post('/clans/create', data: {
+      'name': name,
+      if (description.isNotEmpty) 'description': description,
+    }));
+  }
+
+  Future<String?> joinClan(String clanId) async {
+    return _run(() => ApiClient.dio.post('/clans/join/$clanId'));
+  }
+
+  Future<String?> leaveClan() async {
+    return _run(() => ApiClient.dio.post('/clans/leave'));
+  }
+
+  Future<String?> _run(Future<void> Function() action) async {
     try {
-      await ApiClient.dio.post('/clans/$clanId/join');
+      await action();
       await fetchMyClan();
-      return true;
+      return null;
     } catch (e) {
-      print("Klana katılma hatası: $e");
-      return false;
+      print("Klan işlemi hatası: $e");
+      return ApiClient.errorMessage(e);
     }
   }
 }

@@ -5,7 +5,47 @@ import { PrismaService } from '../prisma/prisma.service';
 export class ClansService {
   constructor(private prisma: PrismaService) {}
 
-  async createClan(userId: string, name: string, description: string) {
+  // Veritabanındaki unique kural asıl korumadır; bu kontrol anlaşılır hata mesajı içindir
+  private async ensureNoClan(userId: string) {
+    const member = await this.prisma.clanMember.findUnique({ where: { userId } });
+    if (member) {
+      throw new BadRequestException('Zaten bir klandasın, önce ayrılmalısın.');
+    }
+  }
+
+  async searchClans(search?: string) {
+    return this.prisma.clan.findMany({
+      where: search ? { name: { contains: search, mode: 'insensitive' } } : {},
+      select: { id: true, name: true, description: true, _count: { select: { members: true } } },
+      orderBy: { members: { _count: 'desc' } },
+      take: 20,
+    });
+  }
+
+  async leaveClan(userId: string) {
+    return this.prisma.$transaction(async tx => {
+      const member = await tx.clanMember.findUnique({ where: { userId } });
+      if (!member) throw new BadRequestException('Bir klanda değilsin.');
+
+      await tx.clanMember.delete({ where: { id: member.id } });
+
+      const oldest = await tx.clanMember.findFirst({
+        where: { clanId: member.clanId },
+        orderBy: { joinedAt: 'asc' },
+      });
+      if (!oldest) {
+        // Son üye de çıktı: boş klan adı sonsuza kadar kilitli kalmasın
+        await tx.clan.delete({ where: { id: member.clanId } });
+      } else if (member.role === 'ADMIN') {
+        await tx.clanMember.update({ where: { id: oldest.id }, data: { role: 'ADMIN' } });
+      }
+      return { success: true };
+    });
+  }
+
+  async createClan(userId: string, name: string, description?: string) {
+    await this.ensureNoClan(userId);
+
     const existing = await this.prisma.clan.findUnique({ where: { name } });
     if (existing) {
       throw new BadRequestException('Bu klan adı zaten alınmış.');
@@ -27,6 +67,8 @@ export class ClansService {
   }
 
   async joinClan(userId: string, clanId: string) {
+    await this.ensureNoClan(userId);
+
     const clan = await this.prisma.clan.findUnique({
       where: { id: clanId },
       include: { members: true },
@@ -37,11 +79,6 @@ export class ClansService {
     // Maksimum üye limiti kontrolü (50)
     if (clan.members.length >= 50) {
       throw new BadRequestException('Bu klan tamamen dolu (Maksimum 50 üye).');
-    }
-
-    const alreadyMember = clan.members.find(m => m.userId === userId);
-    if (alreadyMember) {
-      throw new BadRequestException('Zaten bu klanın üyesisiniz.');
     }
 
     return this.prisma.clanMember.create({
@@ -75,7 +112,8 @@ export class ClansService {
         clan: {
           include: {
             members: {
-              include: { user: { select: { id: true, username: true } } }
+              include: { user: { select: { id: true, username: true } } },
+              orderBy: { joinedAt: 'asc' }
             }
           }
         }

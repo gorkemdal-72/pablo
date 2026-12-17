@@ -7,15 +7,18 @@ export class AchievementsService {
 
   constructor(private prisma: PrismaService) {}
 
-  async evaluateUserAchievements(userId: string) {
-    const stats = await this.prisma.characterStat.findMany({ where: { userId } });
+  // enabledStats: açık takiplerin statları; kapalı takibin donmuş seviyesi rozet kazandırmaz
+  async evaluateUserAchievements(userId: string, enabledStats: string[]) {
+    const stats = await this.prisma.characterStat.findMany({ where: { userId, statType: { in: enabledStats } } });
     
     for (const stat of stats) {
       await this.evaluatePersonalBests(userId, stat);
       await this.evaluateStatBadges(userId, stat);
     }
 
-    await this.evaluateConsistencyBadges(userId, stats);
+    // Denge rozetleri dört temel stata bakar; isteğe bağlı takip açmak bunları zorlaştırmasın
+    const core = ['legs', 'energy', 'eyes', 'brain'];
+    await this.evaluateConsistencyBadges(userId, stats.filter(s => core.includes(s.statType)));
   }
 
   private async evaluatePersonalBests(userId: string, stat: any) {

@@ -4,7 +4,8 @@ import '../../core/network/api_client.dart';
 import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/providers/auth_provider.dart';
 import '../features/main/presentation/main_screen.dart';
-import '../features/home/presentation/home_screen.dart'; 
+
+import '../features/profile/providers/settings_provider.dart';
 
 void main() {
   ApiClient.initialize(); // Dio interceptor'larını başlatıyoruz
@@ -22,18 +23,33 @@ class MyApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final authState = ref.watch(authProvider);
+    final settingsState = ref.watch(settingsProvider);
+
+    ThemeMode themeMode = ThemeMode.system;
+    if (settingsState.themeMode == 'light') {
+      themeMode = ThemeMode.light;
+    } else if (settingsState.themeMode == 'dark') {
+      themeMode = ThemeMode.dark;
+    }
 
     return MaterialApp(
       title: 'Pablo',
       debugShowCheckedModeBanner: false,
+      themeMode: themeMode,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
           seedColor: Colors.deepPurple,
-          brightness: Brightness.dark, // Pablo için modern bir Dark Mode
+          brightness: Brightness.light, 
         ),
         useMaterial3: true,
       ),
-      // authState yükleniyorsa Splash Screen, veri varsa (true) Ana Ekran, yoksa (false/hata) LoginScreen
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.deepPurple,
+          brightness: Brightness.dark, 
+        ),
+        useMaterial3: true,
+      ),
       home: authState.value == true 
           ? const MainScreen() 
           : (authState.isLoading && !authState.hasValue) 
