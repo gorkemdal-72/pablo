@@ -1,0 +1,27 @@
+# Kişisel belgeler ve görseller (staj defteri, ekran görüntüleri)
+*.docx
+ekran_goruntuleri/
+pablo_karakter_onizleme.png
+
+# Araç çıktıları ve AI asistan dosyaları
+graphify-out/
+.github/modernize/
+.claude/
+.windsurf/
+.agents/
+skills-lock.json
+
+# Backend'deki tek seferlik debug/bakım scriptleri
+pablo_backend/check_quests.ts
+pablo_backend/debug.ts
+pablo_backend/fix_*.ts
+pablo_backend/testdb.ts
+pablo_backend/reset.ts
+
+# Flutter bağımlılık dökümü
+pablo_app/deps.txt
+
+# OS / editör
+.DS_Store
+Thumbs.db
+.idea/
